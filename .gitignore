@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# test renders from render_test.py
+renders/
+
+# recordings: keep only the demos shown in the README
+recordings/*
+!recordings/bouquet.gif
+!recordings/bouquet_tall_seed2.mp4
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

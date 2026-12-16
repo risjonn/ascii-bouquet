@@ -1,0 +1,8 @@
+# Needed to run the bouquet in a terminal
+numpy>=1.24
+
+# Only needed for --record (GIF/MP4 export) and render_test.py
+Pillow>=9.1
+
+# MP4 export also needs ffmpeg installed (not a Python package):
+#   Windows: winget install Gyan.FFmpeg   macOS: brew install ffmpeg   Linux: apt install ffmpeg
