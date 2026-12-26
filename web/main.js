@@ -7,6 +7,7 @@ import { Renderer, Painter, fitGeometry, layoutFit, ASPECT, TURN_SECONDS } from 
 const TAU = Math.PI * 2;
 const TILT_LANDSCAPE = 20;        // bouquet.py's tilt
 const TILT_PORTRAIT = 28;         // a little more in portrait: looking down into the dome reads rounder and taller
+const REDUCED_SPEED = 0.35;       // with "reduce motion" on, the spin starts at about a third of normal speed
 const CELLS_ACROSS = 72;          // columns across the short side of the screen...
 const CELL_CSS = [5.5, 9];        // ...with each character between these many CSS px wide
 const DPR_CAP = { phone: 3, other: 2 };   // phones draw at their full 3x; bigger screens cap at 2x
@@ -34,7 +35,7 @@ const painter = new Painter(canvas);
 
 const state = {
   seed: params.has('seed') ? parseInt(params.get('seed'), 10) >>> 0 : randomSeed(),
-  paused: false, speed: 1, tiltUser: null, zoom: 1, fog: true, shadows: true, highlights: true,
+  paused: false, speedUser: null, tiltUser: null, zoom: 1, fog: true, shadows: true, highlights: true,
 };
 // a shared link: ?seed=…&theme=…&r=… (r: how many times the colours were changed, so the
 // link gives exactly the colours that were on screen)
@@ -48,7 +49,13 @@ let pending = null;       // a finished bouquet waiting for the old one to fade 
 let dirty = true;
 
 // motion
-let angle = 0, spinVel = TAU / TURN_SECONDS, tiltOff = 0, drag = null;
+let angle = 0, spinVel = 0, tiltOff = 0, drag = null;
+
+// "Reduce motion": a slow default spin, no fling or easing, short transitions. Followed live.
+const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+let reduced = motionQuery.matches;
+// a speed someone set with the slider always wins over the default
+const speed = () => state.speedUser ?? (reduced ? REDUCED_SPEED : 1);
 let fade = 0, fadeTarget = 1;
 const view = { K: 1, cx: 0, cy: 0 }, target = { K: 1, cx: 0, cy: 0 };
 
@@ -210,7 +217,7 @@ function swapIn(entry, inPlace = false) {
 }
 
 function palette(now) {
-  const k = (now - palT0) / 900;
+  const k = (now - palT0) / (reduced ? 150 : 900);
   if (k >= 1) return palCur;
   const e = easeOut(k);
   for (let i = 0; i < palCur.length; i++) palMix[i] = palPrev[i] + (palCur[i] - palPrev[i]) * e;
@@ -333,22 +340,28 @@ function stop() {
 
 function step(dt, now) {
   // spin: after a drag (or pause/speed change) ease back to the auto-spin speed
-  const want = state.paused ? 0 : (state.speed * TAU) / TURN_SECONDS;
+  const want = state.paused ? 0 : (speed() * TAU) / TURN_SECONDS;
   if (!drag) {
-    spinVel += (want - spinVel) * (1 - Math.exp(-dt / 0.7));
-    if (Math.abs(spinVel - want) < 1e-4) spinVel = want;
+    if (reduced) spinVel = want;   // pause, speed changes and letting go of a drag take effect at once
+    else {
+      spinVel += (want - spinVel) * (1 - Math.exp(-dt / 0.7));
+      if (Math.abs(spinVel - want) < 1e-4) spinVel = want;
+    }
     angle = (angle + spinVel * dt) % TAU;
-    tiltOff *= Math.exp(-dt / 0.45);
-    if (Math.abs(tiltOff) < 0.02) tiltOff = 0;
+    if (!reduced) {                // with reduced motion a dragged tilt stays where it was let go
+      tiltOff *= Math.exp(-dt / 0.45);
+      if (Math.abs(tiltOff) < 0.02) tiltOff = 0;
+    }
   }
   // fade out the old bouquet, swap, fade the new one in
   if (fade !== fadeTarget) {
-    fade = fadeTarget > fade ? Math.min(fadeTarget, fade + dt / 0.6) : Math.max(fadeTarget, fade - dt / 0.2);
+    const [tin, tout] = reduced ? [0.25, 0.12] : [0.6, 0.2];
+    fade = fadeTarget > fade ? Math.min(fadeTarget, fade + dt / tin) : Math.max(fadeTarget, fade - dt / tout);
     dirty = true;
   }
   if (pending && fade <= 0) swapIn(pending);
   // ease the view toward its target (resizes, zoom, tilt refits, panel)
-  const k = 1 - Math.exp(-dt / 0.22);
+  const k = reduced ? 1 : 1 - Math.exp(-dt / 0.22);   // refits (resize, zoom, panel) snap with reduced motion
   let moving = false;
   for (const key of ['K', 'cx', 'cy']) {
     const d = target[key] - view[key];
@@ -402,6 +415,7 @@ function drawDebug() {
     `budget ${b.points.toLocaleString()}: ${REASONS[b.reason](b)}`,
     `grid ${grid.cols}×${grid.rows}   cell ${grid.cw}×${grid.ch}px = ${(grid.cw / grid.dpr).toFixed(1)} css px   dpr ${grid.dpr} (device ${grid.dprDevice})`,
     `font weight ${painter.weight}, ink ${painter.ink.toFixed(3)}   tilt ${tilt()}°   built ${current.ms} ms`,
+    `reduced motion ${reduced ? 'on: slow start, no fling, short transitions' : 'off'}   speed ${speed().toFixed(2)}×${state.speedUser === null ? ' (default)' : ' (set)'}`,
     ...(gov.events.length ? gov.events : ['no downgrades']),
   ].join('\n');
 }
@@ -457,7 +471,9 @@ canvas.addEventListener('pointermove', (e) => {
 });
 function endDrag(e) {
   if (!drag || e.pointerId !== drag.id) return;
-  spinVel = e.timeStamp - drag.t > 90 ? 0 : clamp(drag.w, -9, 9);   // a held finger lets go gently
+  // a flick keeps it turning and it eases back into the spin; with reduced motion it just stops
+  // being dragged and carries on at the normal (slow) speed from where it was let go
+  if (!reduced) spinVel = e.timeStamp - drag.t > 90 ? 0 : clamp(drag.w, -9, 9);
   drag = null;
   canvas.classList.remove('dragging');
 }
@@ -551,7 +567,16 @@ function bindSlider(id, fmt, apply) {
   sync();
   return sync;
 }
-bindSlider('speed', (v) => `${v.toFixed(1)}×`, (v) => { state.speed = v; });
+const syncSpeed = bindSlider('speed', (v) => `${v.toFixed(v < 1 ? 2 : 1)}×`, (v) => { state.speedUser = v; });
+// until the speed slider is moved, it shows the default (slower with reduced motion)
+function syncSpeedSlider() {
+  if (state.speedUser !== null) return;
+  $('speed').value = speed();
+  syncSpeed();
+}
+const onMotionPref = () => { reduced = motionQuery.matches; syncSpeedSlider(); dirty = true; };
+if (motionQuery.addEventListener) motionQuery.addEventListener('change', onMotionPref);
+else motionQuery.addListener(onMotionPref);   // older Safari
 const syncTilt = bindSlider('tilt', (v) => `${v}°`, (v) => {
   state.tiltUser = v;
   if (current) { current.geo = geometryFor(current.cloud); updateTarget(); }
@@ -763,7 +788,8 @@ async function exportVideo() {
     const view = ex.videoView();
     const vt = state.tiltUser ?? TILT_PORTRAIT;    // the video is portrait
     const cloud = await buildForVideo({ seed, view: { cols: view.cols, rows: view.rows, aspect: view.aspect, region: view.region, tilt: vt, zoom: state.zoom } }, ac.signal);
-    const seconds = TURN_SECONDS / clamp(state.speed || 1, 0.5, 2);
+    // one full turn at the speed chosen with the slider; reduced motion doesn't slow the video
+    const seconds = TURN_SECONDS / clamp(state.speedUser || 1, 0.5, 2);
     const run = path === 'webcodecs' ? ex.encodeLoop : ex.recordLoop;
     const result = await run({
       cloud, view, palette: design.palette(cloud.keys), tilt: vt, zoom: state.zoom,
@@ -825,6 +851,8 @@ grid = measureGrid();
 painter.configure(grid);
 rend.setGrid(grid.cols, grid.rows);
 syncTiltSlider();
+syncSpeedSlider();
+spinVel = (speed() * TAU) / TURN_SECONDS;   // start at full speed, or slowly with reduced motion
 gov.hold(GOV_HOLD.start);
 requestBuild('new');
 start();
@@ -833,6 +861,7 @@ start();
 window.bouquet = {
   state,
   stats: () => ({
+    reducedMotion: reduced, speed: speed(), speedUser: state.speedUser, spinVel, tiltOff, angle,
     fps: frameStats.fps, targetFps: gov.fps, renderMs: median(frameStats.render), paintMs: median(frameStats.paint),
     points: current?.cloud.n ?? 0, covered: median(frameStats.covered), budget: current?.cloud.budget,
     grid: grid && { cols: grid.cols, rows: grid.rows, cw: grid.cw, ch: grid.ch, cellCss: grid.cw / grid.dpr, dpr: grid.dpr },
