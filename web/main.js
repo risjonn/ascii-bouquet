@@ -1,0 +1,588 @@
+// main.js - the page: sizes the character grid to the screen, asks the worker for
+// bouquets, runs the render loop (30 fps, or 24 on slow devices), and wires up the controls.
+
+import { Design, THEMES, Rng, buildForView, DENSITY } from './builder.js';
+import { Renderer, Painter, fitGeometry, layoutFit, ASPECT, TURN_SECONDS } from './renderer.js';
+
+const TAU = Math.PI * 2;
+const TILT_LANDSCAPE = 20;        // bouquet.py's tilt
+const TILT_PORTRAIT = 28;         // a little more in portrait: looking down into the dome reads rounder and taller
+const CELLS_ACROSS = 72;          // columns across the short side of the screen...
+const CELL_CSS = [5.5, 9];        // ...with each character between these many CSS px wide
+const DPR_CAP = { phone: 3, other: 2 };   // phones draw at their full 3x; bigger screens cap at 2x
+
+// adaptive quality: judged on medians over a window, never right after start, resizes,
+// visibility changes or new bouquets. A slow device drops to 24 fps; the point density is
+// never cut, so the bouquet always looks the same.
+const GOV_WINDOW_MS = 2500;
+const GOV_HOLD = { start: 3000, visible: 1500, resize: 1500, swap: 1500, panel: 800, change: 2500 };
+
+const $ = (id) => document.getElementById(id);
+const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+const easeOut = (t) => 1 - (1 - clamp(t, 0, 1)) ** 3;
+const median = (a) => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
+const randomSeed = () => Math.floor(Math.random() * 2 ** 30);
+const params = new URLSearchParams(location.search);
+
+const canvas = $('view'), bar = document.querySelector('.bar'), panel = $('panel'), backdrop = $('backdrop');
+const toastEl = $('toast'), loadingEl = $('loading'), debugEl = $('debug');
+const btn = { new: $('btn-new'), theme: $('btn-theme'), pause: $('btn-pause'), more: $('btn-more'), close: $('btn-close') };
+const tiltInput = $('tilt');
+
+const rend = new Renderer();
+const painter = new Painter(canvas);
+
+const state = {
+  seed: params.has('seed') ? parseInt(params.get('seed'), 10) >>> 0 : randomSeed(),
+  paused: false, speed: 1, tiltUser: null, zoom: 1, fog: true, shadows: true, highlights: true,
+};
+let firstTheme = params.get('theme');
+let debug = params.has('debug');
+
+let grid = null;          // character grid in device pixels
+let current = null;       // the bouquet on screen: { cloud, design, seed, geo, ms }
+let pending = null;       // a finished bouquet waiting for the old one to fade out
+let dirty = true;
+
+// motion
+let angle = 0, spinVel = TAU / TURN_SECONDS, tiltOff = 0, drag = null;
+let fade = 0, fadeTarget = 1;
+const view = { K: 1, cx: 0, cy: 0 }, target = { K: 1, cx: 0, cy: 0 };
+
+// colours, blending smoothly when the theme changes
+let palPrev = null, palCur = null, palMix = null, palT0 = -1e9, recolors = 0;
+
+const portrait = () => grid.cssH > grid.cssW;
+const tilt = () => state.tiltUser ?? (portrait() ? TILT_PORTRAIT : TILT_LANDSCAPE);
+
+// --------------------------------------------------------------------------
+// grid and fitting
+// --------------------------------------------------------------------------
+
+function measureGrid() {
+  const r = canvas.getBoundingClientRect();
+  const cssW = Math.max(1, r.width), cssH = Math.max(1, r.height);
+  const phone = window.matchMedia('(pointer: coarse)').matches && Math.min(cssW, cssH) < 600;
+  const dprDevice = window.devicePixelRatio || 1, dpr = Math.min(dprDevice, phone ? DPR_CAP.phone : DPR_CAP.other);
+  const W = Math.round(cssW * dpr), H = Math.round(cssH * dpr);
+  // Cell size comes from the short side in CSS px, so it doesn't change when a phone
+  // browser's toolbars slide in and out: ~70 columns on a phone, up to 9px cells on big screens.
+  const cols0 = +params.get('cols');
+  const cellCss = clamp(Math.min(cssW, cssH) / CELLS_ACROSS, CELL_CSS[0], CELL_CSS[1]);
+  const cw = cols0 > 10 ? Math.max(4, Math.floor(W / cols0)) : Math.max(4, Math.round(cellCss * dpr));
+  const ch = Math.round(cw * ASPECT);
+  const cols = Math.floor(W / cw), rows = Math.floor(H / ch);
+  return { W, H, cw, ch, cols, rows, offX: (W - cols * cw) >> 1, offY: (H - rows * ch) >> 1, aspect: ch / cw, dpr, dprDevice, cssW, cssH };
+}
+
+const wide = () => window.matchMedia('(min-width: 900px)').matches;
+
+// the part of the grid the bouquet should fit in: below the notch, above the bar, and on
+// wide screens left of the settings panel when it's open
+function fitRegion() {
+  const g = grid, cs = getComputedStyle(bar);
+  const safeL = Math.max(0, parseFloat(cs.paddingLeft) - 10), safeR = Math.max(0, parseFloat(cs.paddingRight) - 10);
+  const safeT = Math.max(0, parseFloat(getComputedStyle(toastEl).top) - 16);
+  const top = (safeT + 10) * g.dpr, bottom = (bar.getBoundingClientRect().top - 4) * g.dpr;
+  const y0 = (top - g.offY) / g.ch, x0 = (safeL * g.dpr - g.offX) / g.cw;
+  let w = g.cols - x0 - (safeR * g.dpr) / g.cw;
+  if (wide() && panel.classList.contains('open')) w -= (panel.getBoundingClientRect().width * g.dpr) / g.cw;
+  // portrait is width-limited: small side margin, and let the outermost petal and leaf tips
+  // go past the edges at the widest angle so the bouquet fills more of the height
+  const p = portrait();
+  return { x0, y0, w, h: Math.max(8, (bottom - g.offY) / g.ch - y0), margin: p ? 0.3 : 1.5, trim: p };
+}
+
+function geometryFor(cloud) {
+  return fitGeometry(cloud.P, cloud.n, tilt(), grid.aspect, Math.max(1, Math.floor(cloud.n / 6000)));
+}
+
+// fit to the region: in portrait that's the screen width, in landscape the height
+function updateTarget(snap = false) {
+  if (!current || !grid) return;
+  const f = layoutFit(current.geo, fitRegion(), state.zoom);
+  Object.assign(target, f);
+  if (snap) Object.assign(view, target);
+  dirty = true;
+}
+
+// --------------------------------------------------------------------------
+// building bouquets in a worker
+// --------------------------------------------------------------------------
+
+let worker = null, workerBusy = false, noWorker = false, lastReq = null, reqId = 0, growingTimer = 0;
+
+function makeWorker() {
+  try {
+    const w = new Worker(new URL('./build-worker.js', import.meta.url), { type: 'module' });
+    w.onmessage = (e) => {
+      workerBusy = false;
+      if (e.data.ok) onBuilt(e.data.id, e.data.cloud);
+      else console.error('bouquet build failed:', e.data.error);
+    };
+    w.onerror = (e) => {
+      // no module workers here (older browsers): build on the main thread instead
+      console.warn('build worker unavailable, building on the main thread', e.message || e);
+      e.preventDefault?.();
+      noWorker = true; worker = null; workerBusy = false;
+      if (lastReq) send(lastReq);
+    };
+    return w;
+  } catch {
+    noWorker = true;
+    return null;
+  }
+}
+
+function send(req) {
+  if (!noWorker) {
+    // a build still running is for a bouquet nobody wants any more: drop it
+    if (worker && workerBusy) { worker.terminate(); worker = null; }
+    worker = worker || makeWorker();
+  }
+  if (worker && !noWorker) {
+    workerBusy = true;
+    worker.postMessage(req.msg);
+  } else {
+    setTimeout(() => { if (req.id === reqId) onBuilt(req.id, buildForView(req.msg)); }, 30);
+  }
+}
+
+// kind: 'new' (fade to a different bouquet) or 'density' (same bouquet, swapped in place)
+function requestBuild(kind, seed = state.seed) {
+  const id = ++reqId;
+  lastReq = {
+    id, kind, seed, themeName: kind === 'new' ? firstTheme : null, t0: performance.now(),
+    msg: { id, seed, view: { cols: grid.cols, rows: grid.rows, aspect: grid.aspect, region: fitRegion(), tilt: tilt(), zoom: state.zoom } },
+  };
+  send(lastReq);
+  clearTimeout(growingTimer);
+  if (kind === 'new') growingTimer = setTimeout(() => current && toast('growing…', 60000), 450);
+}
+
+function onBuilt(id, cloud) {
+  if (!lastReq || id !== lastReq.id) return;      // superseded
+  const req = lastReq;
+  lastReq = null;
+  clearTimeout(growingTimer);
+  const ms = Math.round(performance.now() - req.t0);
+  const inPlace = req.kind !== 'new' && current && current.seed === req.seed;
+  const design = inPlace ? current.design : new Design(req.seed, req.themeName);
+  if (req.kind === 'new') firstTheme = null;
+  const entry = { cloud, design, seed: req.seed, geo: geometryFor(cloud), ms };
+  if (inPlace) swapIn(entry, true);
+  else if (!current) swapIn(entry);
+  else { pending = entry; fadeTarget = 0; }
+  if (debug) console.log(`built ${req.kind}: ${cloud.n} points in ${ms} ms`, cloud.budget, cloud.stats);
+}
+
+function swapIn(entry, inPlace = false) {
+  rend.setCloud(entry.cloud);
+  current = entry;
+  pending = null;
+  gov.hold(GOV_HOLD.swap);
+  frameStats.covered.length = 0;
+  if (!inPlace) {
+    palPrev = palCur = entry.design.palette(entry.cloud.keys);
+    palMix = new Float32Array(palCur.length);
+    palT0 = -1e9;
+    fade = 0; fadeTarget = 1;
+    updateTarget(true);
+    loadingEl.classList.add('gone');
+    toast(`~ ${entry.design.theme.name} ~`);
+  } else {
+    updateTarget(false);
+  }
+  dirty = true;
+}
+
+function palette(now) {
+  const k = (now - palT0) / 900;
+  if (k >= 1) return palCur;
+  const e = easeOut(k);
+  for (let i = 0; i < palCur.length; i++) palMix[i] = palPrev[i] + (palCur[i] - palPrev[i]) * e;
+  return palMix;
+}
+
+// rebuild if zoom, tilt or a resize left the cloud far from the target density
+let densityTimer = 0;
+function checkDensity() {
+  clearTimeout(densityTimer);
+  densityTimer = setTimeout(() => {
+    if (!current || lastReq || frameStats.covered.length < 5) return;
+    const per = current.cloud.n / median(frameStats.covered);
+    if ((per < DENSITY.target * 0.7 && current.cloud.n < DENSITY.max * 0.9) || per > DENSITY.target * 2) {
+      gov.log(`density ${per.toFixed(0)}/cell after view change: rebuilding`);
+      requestBuild('density', current.seed);
+    }
+  }, 600);
+}
+
+// --------------------------------------------------------------------------
+// actions
+// --------------------------------------------------------------------------
+
+function newBouquet() {
+  state.seed = randomSeed();
+  requestBuild('new');
+}
+
+function nextTheme() {
+  if (!current) return;
+  const now = performance.now();
+  const theme = THEMES[(THEMES.indexOf(current.design.theme) + 1) % THEMES.length];
+  palPrev = Float32Array.from(palette(now));
+  current.design.recolor(new Rng((current.seed ^ Math.imul(++recolors, 0x9e3779b9)) >>> 0), theme);
+  palCur = current.design.palette(current.cloud.keys);
+  palT0 = now;
+  toast(`~ ${theme.name} ~`);
+  dirty = true;
+}
+
+function togglePause() {
+  state.paused = !state.paused;
+  btn.pause.setAttribute('aria-pressed', String(state.paused));
+  btn.pause.setAttribute('aria-label', state.paused ? 'Play' : 'Pause');
+  btn.pause.querySelector('.lbl').textContent = state.paused ? 'play' : 'pause';
+  dirty = true;
+}
+
+let toastTimer = 0;
+function toast(msg, ms = 1800) {
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms);
+}
+
+// --------------------------------------------------------------------------
+// adaptive quality
+// --------------------------------------------------------------------------
+
+const frameStats = { render: [], paint: [], covered: [], fpsFrames: 0, fpsT: 0, fps: 0 };
+
+const gov = {
+  fps: 30,
+  holdUntil: 0,
+  samples: [],          // { t, work, gap }
+  events: [],           // what the governor did, for the debug overlay
+  t0: performance.now(),
+  hold(ms) { this.holdUntil = Math.max(this.holdUntil, performance.now() + ms); this.samples.length = 0; },
+  log(msg) {
+    this.events.push(`${((performance.now() - this.t0) / 1000).toFixed(1)}s ${msg}`);
+    if (this.events.length > 6) this.events.shift();
+    if (debug) console.log('quality:', msg);
+  },
+  sample(work, gap, now) {
+    if (now < this.holdUntil || lastReq) return;
+    this.samples.push({ t: now, work, gap });
+    if (now - this.samples[0].t < GOV_WINDOW_MS) return;
+    const w = median(this.samples.map((s) => s.work)), g = median(this.samples.map((s) => s.gap));
+    this.samples.length = 0;
+    const budgetMs = 1000 / this.fps;
+    const why = `median frame ${w.toFixed(1)} ms work, ${g.toFixed(0)} ms apart`;
+    // Only our own work is helped by drawing less often. Frames that arrive late while the work
+    // is small are the browser's doing (power saving, compositing, a busy page), so that is
+    // only reported.
+    const heavy = w > budgetMs * 0.75 || (g > budgetMs * 1.3 && w > budgetMs * 0.4);
+    if (!heavy) {
+      if (g > budgetMs * 1.3 && !this.lateNoted) { this.log(`frames arrive late but work is small: not downgrading (${why})`); this.lateNoted = true; }
+      return;
+    }
+    if (this.fps > 24) {
+      this.fps = 24;
+      this.log(`30→24 fps (${why})`);
+      this.hold(GOV_HOLD.change);
+    } else if (!this.slowNoted) {
+      this.log(`still slow at 24 fps; points are kept, not cut (${why})`);
+      this.slowNoted = true;
+    }
+  },
+};
+
+// --------------------------------------------------------------------------
+// render loop
+// --------------------------------------------------------------------------
+
+let running = false, raf = 0, lastFrame = 0, nextDue = 0;
+
+function start() {
+  if (running) return;
+  running = true;
+  lastFrame = nextDue = performance.now();
+  raf = requestAnimationFrame(tick);
+}
+
+function stop() {
+  running = false;
+  cancelAnimationFrame(raf);
+}
+
+function step(dt, now) {
+  // spin: after a drag (or pause/speed change) ease back to the auto-spin speed
+  const want = state.paused ? 0 : (state.speed * TAU) / TURN_SECONDS;
+  if (!drag) {
+    spinVel += (want - spinVel) * (1 - Math.exp(-dt / 0.7));
+    if (Math.abs(spinVel - want) < 1e-4) spinVel = want;
+    angle = (angle + spinVel * dt) % TAU;
+    tiltOff *= Math.exp(-dt / 0.45);
+    if (Math.abs(tiltOff) < 0.02) tiltOff = 0;
+  }
+  // fade out the old bouquet, swap, fade the new one in
+  if (fade !== fadeTarget) {
+    fade = fadeTarget > fade ? Math.min(fadeTarget, fade + dt / 0.6) : Math.max(fadeTarget, fade - dt / 0.2);
+    dirty = true;
+  }
+  if (pending && fade <= 0) swapIn(pending);
+  // ease the view toward its target (resizes, zoom, tilt refits, panel)
+  const k = 1 - Math.exp(-dt / 0.22);
+  let moving = false;
+  for (const key of ['K', 'cx', 'cy']) {
+    const d = target[key] - view[key];
+    if (Math.abs(d) > 1e-3) { view[key] += d * k; moving = true; } else view[key] = target[key];
+  }
+  return moving || drag || spinVel !== 0 || tiltOff !== 0 || now - palT0 < 1000 || dirty;
+}
+
+function tick(now) {
+  if (!running) return;
+  raf = requestAnimationFrame(tick);
+  // pace to the target frame rate with an accumulator, so 24 fps averages out on 60/120 Hz screens
+  const frameMs = 1000 / gov.fps;
+  if (now < nextDue - 2) return;
+  nextDue = now - nextDue > frameMs ? now + frameMs : nextDue + frameMs;
+  const gap = now - lastFrame;
+  lastFrame = now;
+  const animating = step(Math.min(gap / 1000, 0.1), now);
+  if (!current || !grid) return;
+  if (!animating) { gov.samples.length = 0; return; }   // paused and still: draw nothing
+
+  const t0 = performance.now();
+  rend.frame({
+    angle, tilt: tilt() + tiltOff, K: view.K, cx: view.cx, cy: view.cy, aspect: grid.aspect,
+    palette: palette(now), fog: state.fog, ao: state.shadows, spec: state.highlights, fade: easeOut(fade),
+  });
+  const t1 = performance.now();
+  painter.paint(rend);
+  const t2 = performance.now();
+  dirty = false;
+
+  const fs = frameStats;
+  for (const [arr, v] of [[fs.render, t1 - t0], [fs.paint, t2 - t1], [fs.covered, rend.covered]]) { arr.push(v); if (arr.length > 60) arr.shift(); }
+  fs.fpsFrames++;
+  if (now - fs.fpsT >= 1000) { fs.fps = (fs.fpsFrames * 1000) / (now - fs.fpsT); fs.fpsFrames = 0; fs.fpsT = now; }
+  if (fade >= 1) gov.sample(t2 - t0, gap, now);
+  if (debug) drawDebug();
+}
+
+const REASONS = {
+  cells: (b) => `${b.covered.toLocaleString()} cells × ${DENSITY.target}/cell`,
+  max: () => `capped at the ${(DENSITY.max / 1000).toFixed(0)}k maximum`,
+  min: () => `raised to the ${(DENSITY.min / 1000).toFixed(0)}k minimum`,
+};
+
+function drawDebug() {
+  const c = current.cloud, b = c.budget, fs = frameStats, cov = median(fs.covered);
+  debugEl.textContent = [
+    `${fs.fps.toFixed(1)} fps (target ${gov.fps})   render ${median(fs.render).toFixed(1)} + paint ${median(fs.paint).toFixed(1)} ms`,
+    `${c.n.toLocaleString()} pts   ${cov.toLocaleString()} cells   ${(c.n / Math.max(1, cov)).toFixed(0)} pts/cell`,
+    `budget ${b.points.toLocaleString()}: ${REASONS[b.reason](b)}`,
+    `grid ${grid.cols}×${grid.rows}   cell ${grid.cw}×${grid.ch}px = ${(grid.cw / grid.dpr).toFixed(1)} css px   dpr ${grid.dpr} (device ${grid.dprDevice})`,
+    `font weight ${painter.weight}, ink ${painter.ink.toFixed(3)}   tilt ${tilt()}°   built ${current.ms} ms`,
+    ...(gov.events.length ? gov.events : ['no downgrades']),
+  ].join('\n');
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stop();
+  else { gov.hold(GOV_HOLD.visible); start(); }
+});
+
+// --------------------------------------------------------------------------
+// resizing
+// --------------------------------------------------------------------------
+
+let resizeTimer = 0;
+function applyResize() {
+  const g = measureGrid();
+  gov.hold(GOV_HOLD.resize);
+  if (grid && g.W === grid.W && g.H === grid.H && g.cw === grid.cw) { updateTarget(); return; }
+  const wasPortrait = grid && portrait();
+  const aspectChanged = !grid || g.aspect !== grid.aspect;
+  grid = g;
+  painter.configure(g);
+  rend.setGrid(g.cols, g.rows);
+  frameStats.covered.length = 0;
+  syncTiltSlider();
+  if (!current) return;
+  if (aspectChanged || wasPortrait !== portrait()) current.geo = geometryFor(current.cloud);
+  updateTarget(true);
+  checkDensity();
+}
+new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(applyResize, grid ? 120 : 0); }).observe(canvas);
+
+// --------------------------------------------------------------------------
+// input: drag to turn, keyboard, buttons, settings
+// --------------------------------------------------------------------------
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (drag || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  canvas.setPointerCapture(e.pointerId);
+  drag = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp, w: 0 };
+  canvas.classList.add('dragging');
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!drag || e.pointerId !== drag.id) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y, dt = Math.max(8, e.timeStamp - drag.t) / 1000;
+  const k = 2.6 / Math.min(grid.cssW, grid.cssH, 700);    // radians per CSS pixel
+  angle += dx * k;
+  tiltOff = clamp(tiltOff + dy * 0.18, -10 - tilt(), 60 - tilt());
+  drag.w = drag.w * 0.5 + ((dx * k) / dt) * 0.5;          // smoothed fling speed
+  drag.x = e.clientX; drag.y = e.clientY; drag.t = e.timeStamp;
+  dirty = true;
+});
+function endDrag(e) {
+  if (!drag || e.pointerId !== drag.id) return;
+  spinVel = e.timeStamp - drag.t > 90 ? 0 : clamp(drag.w, -9, 9);   // a held finger lets go gently
+  drag = null;
+  canvas.classList.remove('dragging');
+}
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+canvas.addEventListener('lostpointercapture', endDrag);
+
+window.addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'Escape') { if (panel.classList.contains('open')) closePanel(true); return; }
+  const tag = e.target.tagName;
+  if ((tag === 'BUTTON' || tag === 'INPUT') && (e.key === ' ' || e.key === 'Enter')) return;   // let the control have it
+  if (tag === 'INPUT' && e.key.startsWith('Arrow')) return;
+  const key = e.key.toLowerCase();
+  if (key === ' ') { e.preventDefault(); togglePause(); }
+  else if (key === 'n') newBouquet();
+  else if (key === 'c') nextTheme();
+  else if (key === 'd') { debug = !debug; debugEl.hidden = !debug; if (debug && current) drawDebug(); }
+});
+
+// tapped buttons drop focus, so space goes back to pausing instead of pressing them again
+function onTap(el, fn) {
+  el.addEventListener('click', (e) => { fn(e); if (e.detail > 0) el.blur(); });
+}
+onTap(btn.new, newBouquet);
+onTap(btn.theme, nextTheme);
+onTap(btn.pause, togglePause);
+onTap(btn.more, () => (panel.classList.contains('open') ? closePanel() : openPanel()));
+onTap(btn.close, () => closePanel(true));
+backdrop.addEventListener('click', () => closePanel());
+
+function openPanel() {
+  panel.classList.add('open');
+  panel.setAttribute('aria-hidden', 'false');
+  btn.more.setAttribute('aria-expanded', 'true');
+  if (!wide()) {
+    backdrop.hidden = false;
+    requestAnimationFrame(() => backdrop.classList.add('show'));
+  }
+  panel.focus({ preventScroll: true });
+  gov.hold(GOV_HOLD.panel);
+  updateTarget();
+}
+
+function closePanel(returnFocus = false) {
+  panel.classList.remove('open');
+  panel.setAttribute('aria-hidden', 'true');
+  btn.more.setAttribute('aria-expanded', 'false');
+  backdrop.classList.remove('show');
+  setTimeout(() => { if (!backdrop.classList.contains('show')) backdrop.hidden = true; }, 260);
+  if (returnFocus || panel.contains(document.activeElement)) btn.more.focus({ preventScroll: true });
+  if (!returnFocus) btn.more.blur();
+  gov.hold(GOV_HOLD.panel);
+  updateTarget();
+}
+
+// swipe the sheet down to close it
+const grab = $('grab');
+let sheetDrag = null;
+grab.addEventListener('pointerdown', (e) => {
+  sheetDrag = { id: e.pointerId, y: e.clientY, dy: 0 };
+  grab.setPointerCapture(e.pointerId);
+  panel.classList.add('dragging');
+});
+grab.addEventListener('pointermove', (e) => {
+  if (!sheetDrag || e.pointerId !== sheetDrag.id) return;
+  sheetDrag.dy = Math.max(0, e.clientY - sheetDrag.y);
+  panel.style.transform = `translateY(${sheetDrag.dy}px)`;
+});
+const endSheet = (e) => {
+  if (!sheetDrag || e.pointerId !== sheetDrag.id) return;
+  panel.classList.remove('dragging');
+  panel.style.transform = '';
+  if (sheetDrag.dy > 70) closePanel();
+  sheetDrag = null;
+};
+grab.addEventListener('pointerup', endSheet);
+grab.addEventListener('pointercancel', endSheet);
+
+function bindSlider(id, fmt, apply) {
+  const input = $(id), out = $(`out-${id}`);
+  const sync = () => {
+    const v = +input.value;
+    input.style.setProperty('--p', `${((v - input.min) / (input.max - input.min)) * 100}%`);
+    out.textContent = fmt(v);
+    return v;
+  };
+  input.addEventListener('input', () => { apply(sync()); dirty = true; });
+  input.addEventListener('change', checkDensity);
+  sync();
+  return sync;
+}
+bindSlider('speed', (v) => `${v.toFixed(1)}×`, (v) => { state.speed = v; });
+const syncTilt = bindSlider('tilt', (v) => `${v}°`, (v) => {
+  state.tiltUser = v;
+  if (current) { current.geo = geometryFor(current.cloud); updateTarget(); }
+});
+bindSlider('zoom', (v) => `${Math.round(v * 100)}%`, (v) => { state.zoom = v; updateTarget(); });
+
+// until the tilt slider is moved, it follows the orientation (more tilt in portrait)
+function syncTiltSlider() {
+  if (state.tiltUser !== null) return;
+  tiltInput.value = tilt();
+  syncTilt();
+}
+
+for (const id of ['fog', 'shadows', 'highlights']) {
+  $(id).addEventListener('change', (e) => { state[id] = e.target.checked; dirty = true; });
+}
+
+// --------------------------------------------------------------------------
+// go
+// --------------------------------------------------------------------------
+
+debugEl.hidden = !debug;
+grid = measureGrid();
+painter.configure(grid);
+rend.setGrid(grid.cols, grid.rows);
+syncTiltSlider();
+gov.hold(GOV_HOLD.start);
+requestBuild('new');
+start();
+
+// for testing from the console / automation
+window.bouquet = {
+  state,
+  stats: () => ({
+    fps: frameStats.fps, targetFps: gov.fps, renderMs: median(frameStats.render), paintMs: median(frameStats.paint),
+    points: current?.cloud.n ?? 0, covered: median(frameStats.covered), budget: current?.cloud.budget,
+    grid: grid && { cols: grid.cols, rows: grid.rows, cw: grid.cw, ch: grid.ch, cellCss: grid.cw / grid.dpr, dpr: grid.dpr },
+    ink: painter.ink, weight: painter.weight, tilt: tilt(), events: gov.events.slice(),
+    buildMs: current?.ms, theme: current?.design.theme.name, seed: current?.seed, ready: !!current && fade >= 1,
+  }),
+  setAngle: (a) => { angle = a; dirty = true; },
+  // mean character (ramp index 1-9) and mean colour over the covered cells of the last frame
+  brightness: () => {
+    let n = 0, g = 0, c = 0;
+    for (let i = 0; i < rend.glyph.length; i++) if (rend.glyph[i]) { n++; g += rend.glyph[i]; c += (rend.rgb[i * 3] + rend.rgb[i * 3 + 1] + rend.rgb[i * 3 + 2]) / 3; }
+    return { ramp: g / n, colour: c / n, cells: n };
+  },
+  debugText: () => debugEl.textContent,
+};

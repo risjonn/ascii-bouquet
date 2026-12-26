@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#080916">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="A slowly spinning 3D bouquet of flowers, drawn in coloured ASCII.">
+  <title>ASCII Bouquet</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23080916'/%3E%3Ctext x='16' y='23' font-family='monospace' font-size='20' text-anchor='middle' fill='%23f6a5c0'%3E@%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="main.js"></script>
+</head>
+<body>
+  <canvas id="view" role="img" aria-label="A 3D bouquet of flowers drawn in coloured ASCII, slowly spinning"></canvas>
+
+  <p id="loading" class="loading">growing a bouquet…</p>
+  <p id="toast" class="toast" aria-live="polite"></p>
+  <pre id="debug" class="debug" hidden></pre>
+
+  <nav class="bar" aria-label="Bouquet controls">
+    <button type="button" id="btn-new" class="bar-btn" aria-label="New bouquet" title="New bouquet (N)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.7 5.1 5.3 1.6-5.3 1.6L12 17l-1.7-5.2L5 10.2l5.3-1.6z"/><path d="M18.5 15.5l.6 1.8 1.9.6-1.9.6-.6 1.9-.6-1.9-1.9-.6 1.9-.6z"/></svg>
+      <span>new</span>
+    </button>
+    <button type="button" id="btn-theme" class="bar-btn" aria-label="Change colours" title="Change colours (C)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="9.5" r="4.6"/><circle cx="15" cy="9.5" r="4.6"/><circle cx="12" cy="14.8" r="4.6"/></svg>
+      <span>theme</span>
+    </button>
+    <button type="button" id="btn-pause" class="bar-btn" aria-label="Pause" aria-pressed="false" title="Pause (Space)">
+      <svg class="i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6v12M15 6v12"/></svg>
+      <svg class="i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg>
+      <span class="lbl">pause</span>
+    </button>
+    <button type="button" id="btn-more" class="bar-btn" aria-label="More settings" aria-expanded="false" aria-controls="panel" title="More">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/></svg>
+      <span>more</span>
+    </button>
+  </nav>
+
+  <div id="backdrop" class="backdrop" hidden></div>
+
+  <aside id="panel" class="panel" role="dialog" aria-label="Settings" aria-hidden="true" tabindex="-1">
+    <div class="grab" id="grab"><span></span></div>
+    <header class="panel-head">
+      <h2>settings</h2>
+      <button type="button" id="btn-close" class="close" aria-label="Close settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </header>
+
+    <section class="group">
+      <label class="slider">
+        <span class="row"><span>speed</span><output id="out-speed">1.0×</output></span>
+        <input type="range" id="speed" min="0" max="3" step="0.05" value="1">
+      </label>
+      <label class="slider">
+        <span class="row"><span>tilt</span><output id="out-tilt">20°</output></span>
+        <input type="range" id="tilt" min="0" max="45" step="1" value="20">
+      </label>
+      <label class="slider">
+        <span class="row"><span>zoom</span><output id="out-zoom">100%</output></span>
+        <input type="range" id="zoom" min="0.6" max="1.6" step="0.02" value="1">
+      </label>
+    </section>
+
+    <section class="group">
+      <label class="toggle"><span>fog</span><input type="checkbox" id="fog" checked></label>
+      <label class="toggle"><span>shadows</span><input type="checkbox" id="shadows" checked></label>
+      <label class="toggle"><span>highlights</span><input type="checkbox" id="highlights" checked></label>
+    </section>
+
+    <section class="group">
+      <div class="soon-grid">
+        <button type="button" disabled>video <small>soon</small></button>
+        <button type="button" disabled>screenshot <small>soon</small></button>
+        <button type="button" disabled>copy link <small>soon</small></button>
+        <button type="button" disabled>fullscreen <small>soon</small></button>
+      </div>
+    </section>
+
+    <p class="dedication">made for her ♡</p>
+  </aside>
+</body>
+</html>
