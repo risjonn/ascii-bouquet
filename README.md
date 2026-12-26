@@ -1,6 +1,6 @@
 # ASCII Bouquet
 
-**Open it in your browser:** [LIVE-SITE-URL]([LIVE-SITE-URL](https://risjonn.github.io/ascii-bouquet/)) (works on phones, and can be installed as an app)
+**Open it in your browser:** [https://risjonn.github.io/ascii-bouquet/web/](LIVE-SITE-URL) (works on phones, and can be installed as an app)
 
 ![A 3D bouquet of flowers drawn in coloured ASCII, spinning](recordings/bouquet.gif)
 
