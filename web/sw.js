@@ -4,7 +4,7 @@
 // change VERSION: browsers notice the new sw.js, cache the new set, switch to it and delete
 // the old one, and the next load uses the new files.
 
-const VERSION = 'v1';
+const VERSION = 'v3';
 const CACHE = `bouquet-${VERSION}`;
 const FILES = [
   './',
