@@ -327,6 +327,7 @@ export class Renderer {
 
 // share of the cell that '#', '%' and '@' light up in the desktop reference (Cascadia Mono in Chrome on Windows)
 const INK_TARGET = 0.33;
+export const STAR_CHARS = ['.', '·', '+', '*'];   // the starfield's characters (see stars.js)
 const FONT_STACK = 'ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "Roboto Mono", "DejaVu Sans Mono", monospace';
 
 export class Painter {
@@ -353,10 +354,65 @@ export class Painter {
       this.bgR[y] = r; this.bgG[y] = gg; this.bgB[y] = b;
       this.base.fill((0xff000000 | (b << 16) | (gg << 8) | r) >>> 0, y * W, (y + 1) * W);
     }
+    this.grad = this.base.slice();   // the plain gradient, to redraw the background from
+    this.stars = [];
+    this.starCell = null;
     this.buildAtlas();
     this.prev = null;
     this.pix.set(this.base);
     this.ctx.putImageData(this.img, 0, 0);
+  }
+
+  // --- starfield: stars live in the background buffer, so the bouquet is drawn over them and
+  // screenshots include them; only twinkling stars are redrawn, as small patches.
+
+  // stars: from stars.js placeStars; level(s) -> { b, char } for their current brightness
+  setStars(stars, level) {
+    this.base.set(this.grad);
+    this.stars = stars;
+    this.starCell = stars.length ? new Uint8Array(this.cols * this.rows) : null;
+    for (const s of stars) {
+      this.starCell[s.ci] = 1;
+      const L = level(s);
+      s.key = this.starKey(L);
+      this.drawStar(s, L);
+    }
+    this.prev = { x0: 0, y0: 0, x1: this.cols, y1: this.rows };   // the next paint redraws everything
+  }
+
+  starKey(L) { return ((L.b * 48) | 0) * 4 + L.char; }
+
+  drawStar(s, L) {
+    const { W, cw, ch, offX, offY, base, bgR, bgG, bgB } = this;
+    const G = this.starGlyphs[L.char], a = G.a, k0 = Math.round(L.b * 256);
+    const [r, g, b] = s.rgb, X = offX + s.cx * cw, Y = offY + s.cy * ch;
+    for (let py = 0; py < ch; py++) {
+      const yy = Y + py, br = bgR[yy], bgc = bgG[yy], bb = bgB[yy], row = yy * W + X, mrow = py * cw;
+      const plain = (0xff000000 | (bb << 16) | (bgc << 8) | br) >>> 0;
+      for (let px = 0; px < cw; px++) {
+        const al = a[mrow + px];
+        if (!al) { base[row + px] = plain; continue; }
+        const k = (al * k0) >> 8;   // glyph coverage x brightness, 0..255
+        base[row + px] = 0xff000000 | ((bb + (((b - bb) * k) >> 8)) << 16) | ((bgc + (((g - bgc) * k) >> 8)) << 8) | (br + (((r - br) * k) >> 8));
+      }
+    }
+  }
+
+  // redraw stars whose brightness or character changed; cells the bouquet covers right now
+  // only update the background (the next paint shows them when uncovered)
+  twinkle(level, rend) {
+    const { W, cw, ch, offX, offY, pix, base } = this;
+    for (const s of this.stars) {
+      if (!s.tw && !s.sp) continue;
+      const L = level(s), key = this.starKey(L);
+      if (key === s.key) continue;
+      s.key = key;
+      this.drawStar(s, L);
+      if (rend && rend.glyph && rend.glyph[s.ci]) continue;
+      const X = offX + s.cx * cw, Y = offY + s.cy * ch;
+      for (let y = Y; y < Y + ch; y++) pix.set(base.subarray(y * W + X, y * W + X + cw), y * W + X);
+      this.ctx.putImageData(this.img, 0, 0, X, Y, cw, ch);
+    }
   }
 
   // Every ramp character rendered once as an alpha mask the size of a cell. Monospace fonts
@@ -399,6 +455,13 @@ export class Painter {
       if (i >= RAMP.length - 3) ink += sum / (255 * cw * ch) / 3;   // the three densest: # % @
       this.glyphs.push({ a, r0, r1 });
     }
+    this.starGlyphs = STAR_CHARS.map((chr) => {
+      x.clearRect(0, 0, cw, ch);
+      x.fillText(chr, cw / 2, baseline);
+      const d = x.getImageData(0, 0, cw, ch).data, a = new Uint8Array(cw * ch);
+      for (let p = 0; p < cw * ch; p++) a[p] = d[p * 4 + 3];
+      return { a };
+    });
     this.weight = weight;
     this.ink = ink;
   }
@@ -415,7 +478,7 @@ export class Painter {
     for (let y = py0; y < py1; y++) pix.set(base.subarray(y * W + px0, y * W + px1), y * W + px0);
 
     if (box) {
-      const cols = rend.w, glyph = rend.glyph, rgb = rend.rgb, glyphs = this.glyphs;
+      const cols = rend.w, glyph = rend.glyph, rgb = rend.rgb, glyphs = this.glyphs, starCell = this.starCell;
       for (let cy = box.y0; cy < box.y1; cy++) {
         for (let cx = box.x0; cx < box.x1; cx++) {
           const ci = cy * cols + cx, gi = glyph[ci];
@@ -423,6 +486,12 @@ export class Painter {
           const G = glyphs[gi], a = G.a;
           const r = rgb[ci * 3], g = rgb[ci * 3 + 1], b = rgb[ci * 3 + 2];
           const X = offX + cx * cw, Y = offY + cy * ch;
+          if (starCell !== null && starCell[ci]) {   // a star behind this cell: the bouquet hides it
+            for (let py = 0; py < ch; py++) {
+              const yy = Y + py;
+              pix.fill((0xff000000 | (bgB[yy] << 16) | (bgG[yy] << 8) | bgR[yy]) >>> 0, yy * W + X, yy * W + X + cw);
+            }
+          }
           for (let py = G.r0; py < G.r1; py++) {
             const yy = Y + py, br = bgR[yy], bgc = bgG[yy], bb = bgB[yy];
             const row = yy * W + X, mrow = py * cw;

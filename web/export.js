@@ -8,9 +8,12 @@
 
 import { Muxer, ArrayBufferTarget } from './vendor/mp4-muxer.js';
 import { Renderer, Painter, fitGeometry, layoutFit, ASPECT } from './renderer.js';
+import { placeStars, sweptMask, starLevel } from './stars.js';
 
 const TAU = Math.PI * 2;
 export const VIDEO = { width: 1080, height: 1920, fps: 30, cols: 84, bitrate: 10_000_000 };
+// per-codec quality for constant-quality encoding (lower is better; H.264 0-51, VP9/AV1 0-63)
+const QUANTIZER = { avc: 20, vp9: 24, av1: 24, hevc: 20 };
 
 export const canEncode = () => typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined' && window.isSecureContext;
 export const canRecord = () => typeof MediaRecorder !== 'undefined' && !!HTMLCanvasElement.prototype.captureStream;
@@ -37,7 +40,15 @@ async function pickCodec(width, height, fps) {
     if (mux === 'avc') config.avc = { format: 'avc' };
     try {
       const s = await VideoEncoder.isConfigSupported(config);
-      if (s.supported) return { mux, config: s.config };
+      if (!s.supported) continue;
+      // Constant quality where the browser offers it: every frame, the first included, is
+      // compressed alike, so faint detail (the stars) matches across the loop's seam.
+      // Otherwise the target bitrate above.
+      try {
+        const q = await VideoEncoder.isConfigSupported({ ...config, bitrateMode: 'quantizer' });
+        if (q.supported) return { mux, config: q.config, quantizer: QUANTIZER[mux] };
+      } catch { /* bitrate mode it is */ }
+      return { mux, config: s.config, quantizer: null };
     } catch { /* try the next one */ }
   }
   return null;
@@ -61,9 +72,17 @@ function setup(job, canvas) {
   painter.configure({ W: v.W, H: v.H, cw: v.cw, ch: v.ch, cols: v.cols, rows: v.rows, offX: v.offX, offY: v.offY });
   const geo = fitGeometry(job.cloud.P, job.cloud.n, job.tilt, v.aspect, Math.max(1, Math.floor(job.cloud.n / 6000)));
   const fit = layoutFit(geo, v.region, job.zoom);
+  // the same starfield as on screen (same seed), with every twinkle repeating a whole number
+  // of times per turn so the loop stays seamless
+  const loop = job.seconds;
+  if (job.starPool) {
+    const mask = sweptMask(job.cloud, v.cols, v.rows, v.aspect, fit, job.tilt);
+    painter.setStars(placeStars(job.starPool, v.cols, v.rows, (x, y) => mask[y * v.cols + x] === 1), (s) => starLevel(s, 0, true, loop));
+  }
   const draw = (i, n) => {
     rend.frame({ angle: (TAU * i) / n, tilt: job.tilt, ...fit, aspect: v.aspect, palette: job.palette, fog: job.fog, ao: job.ao, spec: job.spec, fade: 1 });
     painter.paint(rend);
+    if (job.starPool) painter.twinkle((s) => starLevel(s, (i / n) * loop, true, loop), rend);
   };
   return draw;
 }
@@ -87,7 +106,9 @@ export async function encodeLoop(job) {
       if (failure) throw failure;
       draw(i, n);
       const frame = new VideoFrame(canvas, { timestamp: Math.round((i * 1e6) / fps), duration: Math.round(1e6 / fps) });
-      encoder.encode(frame, { keyFrame: i % (fps * 2) === 0 });
+      const opts = { keyFrame: i % (fps * 2) === 0 };
+      if (codec.quantizer !== null) opts[codec.mux] = { quantizer: codec.quantizer };
+      encoder.encode(frame, opts);
       frame.close();
       while (encoder.encodeQueueSize > 3) await new Promise((r) => setTimeout(r, 5));   // don't run ahead of the encoder
       job.onProgress((i + 1) / n);

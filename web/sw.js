@@ -22,6 +22,7 @@ const FILES = [
   'renderer.js',
   'build-worker.js',
   'export.js',
+  'stars.js',
   'vendor/mp4-muxer.js',
   'manifest.json',
   'icons/icon-192.png',

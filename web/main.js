@@ -3,6 +3,7 @@
 
 import { Design, THEMES, Rng, buildForView, DENSITY } from './builder.js';
 import { Renderer, Painter, fitGeometry, layoutFit, ASPECT, TURN_SECONDS, GROW } from './renderer.js';
+import { makeStars, placeStars, sweptMask, starLevel } from './stars.js';
 
 const TAU = Math.PI * 2;
 const TILT_LANDSCAPE = 20;        // bouquet.py's tilt
@@ -35,7 +36,7 @@ const painter = new Painter(canvas);
 
 const state = {
   seed: params.has('seed') ? parseInt(params.get('seed'), 10) >>> 0 : randomSeed(),
-  paused: false, speedUser: null, tiltUser: null, zoom: 1, fog: true, shadows: true, highlights: true,
+  paused: false, speedUser: null, tiltUser: null, zoom: 1, fog: true, shadows: true, highlights: true, stars: true,
 };
 // a shared link: ?seed=…&theme=…&r=… (r: how many times the colours were changed, so the
 // link gives exactly the colours that were on screen)
@@ -116,7 +117,27 @@ function updateTarget(snap = false) {
   Object.assign(target, f);
   if (snap) Object.assign(view, target);
   dirty = true;
+  scheduleStars();   // the bouquet moved or resized: keep the stars clear of it
 }
+
+// --------------------------------------------------------------------------
+// starfield (stars.js): in the painter's background, outside the bouquet's sweep and the bar
+// --------------------------------------------------------------------------
+
+let starPool = null, starPoolSeed = null, starTimer = 0, starT = 0;
+const starLevelNow = (s) => starLevel(s, performance.now() / 1000, !reduced);
+
+function layoutStars() {
+  clearTimeout(starTimer);
+  if (!current || !grid) return;
+  if (!state.stars) { painter.setStars([], starLevelNow); dirty = true; return; }
+  if (starPoolSeed !== current.seed) { starPool = makeStars(current.seed); starPoolSeed = current.seed; }
+  const g = grid, mask = sweptMask(current.cloud, g.cols, g.rows, g.aspect, target, tilt());
+  const limit = (bar.getBoundingClientRect().top - 20) * g.dpr;   // clear of the bar and the hint just above it
+  painter.setStars(placeStars(starPool, g.cols, g.rows, (x, y) => mask[y * g.cols + x] === 1 || g.offY + (y + 1) * g.ch > limit), starLevelNow);
+  dirty = true;
+}
+function scheduleStars() { clearTimeout(starTimer); starTimer = setTimeout(layoutStars, 200); }
 
 // --------------------------------------------------------------------------
 // building bouquets in a worker
@@ -210,6 +231,7 @@ function swapIn(entry, inPlace = false) {
     if (reduced) { growT0 = null; fade = 0; } else { growT0 = performance.now(); fade = 1; rend.startBloom(angle, tilt()); }
     fadeTarget = 1;
     updateTarget(true);
+    layoutStars();   // a new bouquet gets its own sky
     loadingEl.classList.add('gone');
     // the theme name stays up until the bloom is done, so its fade-out doesn't land on the last flowers
     toast(`~ ${entry.design.theme.name} ~`, reduced ? 1800 : GROW.total * 1000 + 600);
@@ -385,6 +407,8 @@ function tick(now) {
   lastFrame = now;
   const animating = step(Math.min(gap / 1000, 0.1), now);
   if (!current || !grid) return;
+  // a few stars twinkle (10 times a second is plenty for slow swells), even while paused
+  if (state.stars && !reduced && now - starT >= 100) { starT = now; painter.twinkle(starLevelNow, rend); }
   if (!animating) { gov.samples.length = 0; return; }   // paused and still: draw nothing
 
   let grow = growFixed;
@@ -425,7 +449,7 @@ function drawDebug() {
     `budget ${b.points.toLocaleString()}: ${REASONS[b.reason](b)}`,
     `grid ${grid.cols}×${grid.rows}   cell ${grid.cw}×${grid.ch}px = ${(grid.cw / grid.dpr).toFixed(1)} css px   dpr ${grid.dpr} (device ${grid.dprDevice})`,
     `font weight ${painter.weight}, ink ${painter.ink.toFixed(3)}   tilt ${tilt()}°   built ${current.ms} ms`,
-    `reduced motion ${reduced ? 'on: slow start, no fling, short transitions' : 'off'}   speed ${speed().toFixed(2)}×${state.speedUser === null ? ' (default)' : ' (set)'}`,
+    `stars ${state.stars ? painter.stars.length : 'off'}   reduced motion ${reduced ? 'on: slow start, no fling, short transitions' : 'off'}   speed ${speed().toFixed(2)}×${state.speedUser === null ? ' (default)' : ' (set)'}`,
     ...(gov.events.length ? gov.events : ['no downgrades']),
   ].join('\n');
 }
@@ -455,6 +479,7 @@ function applyResize() {
   placeHint();
   if (aspectChanged || wasPortrait !== portrait()) current.geo = geometryFor(current.cloud);
   updateTarget(true);
+  layoutStars();
   checkDensity();
 }
 new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(applyResize, grid ? 120 : 0); }).observe(canvas);
@@ -584,7 +609,7 @@ function syncSpeedSlider() {
   $('speed').value = speed();
   syncSpeed();
 }
-const onMotionPref = () => { reduced = motionQuery.matches; syncSpeedSlider(); dirty = true; };
+const onMotionPref = () => { reduced = motionQuery.matches; syncSpeedSlider(); layoutStars(); dirty = true; };
 if (motionQuery.addEventListener) motionQuery.addEventListener('change', onMotionPref);
 else motionQuery.addListener(onMotionPref);   // older Safari
 const syncTilt = bindSlider('tilt', (v) => `${v}°`, (v) => {
@@ -603,6 +628,7 @@ function syncTiltSlider() {
 for (const id of ['fog', 'shadows', 'highlights']) {
   $(id).addEventListener('change', (e) => { state[id] = e.target.checked; dirty = true; });
 }
+$('stars').addEventListener('change', (e) => { state.stars = e.target.checked; layoutStars(); });
 
 // --------------------------------------------------------------------------
 // first-visit hint: "drag to spin", once, just above the bar
@@ -804,6 +830,7 @@ async function exportVideo() {
     const result = await run({
       cloud, view, palette: design.palette(cloud.keys), tilt: vt, zoom: state.zoom,
       fog: state.fog, ao: state.shadows, spec: state.highlights, seconds, signal: ac.signal,
+      starPool: state.stars ? makeStars(seed) : null,
       onProgress: (p) => { job.fill.style.width = `${(p * 100).toFixed(1)}%`; job.text.textContent = `rendering video · ${Math.round(p * 100)}%`; },
     });
     const name = `bouquet-${seed}-${design.theme.name}.${result.ext}`;
@@ -871,7 +898,7 @@ start();
 window.bouquet = {
   state,
   stats: () => ({
-    reducedMotion: reduced, speed: speed(), speedUser: state.speedUser, spinVel, tiltOff, angle, growing: growT0 !== null,
+    stars: painter.stars.length, reducedMotion: reduced, speed: speed(), speedUser: state.speedUser, spinVel, tiltOff, angle, growing: growT0 !== null,
     fps: frameStats.fps, targetFps: gov.fps, renderMs: median(frameStats.render), paintMs: median(frameStats.paint),
     points: current?.cloud.n ?? 0, covered: median(frameStats.covered), budget: current?.cloud.budget,
     grid: grid && { cols: grid.cols, rows: grid.rows, cw: grid.cw, ch: grid.ch, cellCss: grid.cw / grid.dpr, dpr: grid.dpr },
@@ -879,6 +906,7 @@ window.bouquet = {
     buildMs: current?.ms, theme: current?.design.theme.name, seed: current?.seed, ready: !!current && fade >= 1,
   }),
   setAngle: (a) => { angle = a; dirty = true; },
+  starCells: () => painter.stars.map((s) => [s.cx, s.cy, s.char]),   // testing: where the stars are
   // testing: hold the bloom at t seconds, as if it started at the current pose (null to release)
   freezeGrow: (t) => { if (t !== null) rend.startBloom(angle, tilt()); growFixed = t; dirty = true; },
   // mean character (ramp index 1-9) and mean colour over the covered cells of the last frame
