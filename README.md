@@ -90,8 +90,8 @@ Recording uses the exact same renderer, then draws the characters into images wi
 [`web/`](web/) is the same bouquet for the browser: plain HTML, CSS and JavaScript modules with no build step, made for phones first. It has the round bouquet only, drag to turn it, and can save a screenshot, export one full turn as a looping MP4, share a link to the exact bouquet, and install as an app that works offline.
 
 - Run it locally: `python -m http.server` in this folder, then open `http://localhost:8000/web/`.
-- GitHub Pages: publish the repository root; the site is then at `https://<user>.github.io/<repo>/web/`. All paths are relative.
-- Updating a deployed site: change `VERSION` in [`web/sw.js`](web/sw.js), or installed copies keep serving the files they cached.
+- Deploying: every push to `main` deploys automatically to GitHub Pages through [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml). It publishes only `index.html` (which redirects to `web/`) and `web/`, and stamps the commit's short SHA into the service worker, so installed copies update on their own. In the repository's Settings → Pages, Source must be set to **GitHub Actions**.
+- Running locally, the service worker fetches from the network first, so edits show up on a normal reload.
 - Video export, link sharing and the app install need HTTPS (or `localhost`).
 
 ## Checking renders

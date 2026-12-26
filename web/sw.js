@@ -1,11 +1,18 @@
 // sw.js - caches the app so it opens offline after the first visit.
 //
-// The files are cached as one versioned set and served from the cache. To ship an update,
-// change VERSION: browsers notice the new sw.js, cache the new set, switch to it and delete
-// the old one, and the next load uses the new files.
+// VERSION is filled in by the deploy workflow (.github/workflows/deploy.yml) with the
+// commit's short SHA, so every deploy is a new sw.js: browsers notice it, cache the new set
+// of files, switch to it and delete the old one.
+//
+// Running locally the placeholder is still there, and the worker runs in development mode:
+// every request goes to the network first (so edits show up on a normal reload) and the
+// cache is only a fallback for working offline.
 
-const VERSION = 'v3';
-const CACHE = `bouquet-${VERSION}`;
+const VERSION = '__BUILD__';
+// Checked by shape, not by comparing with the placeholder, because the deploy step replaces
+// every copy of the placeholder text in this file.
+const DEV = /^__[A-Z]+__$/.test(VERSION);
+const CACHE = `bouquet-${DEV ? 'dev' : VERSION}`;
 const FILES = [
   './',
   'index.html',
@@ -36,19 +43,38 @@ self.addEventListener('activate', (e) => {
     .then(() => self.clients.claim()));
 });
 
+// shared links carry ?seed=…&theme=…, which is still the same page
+const lookup = (cache, req) => cache.match(req, { ignoreSearch: req.mode === 'navigate' });
+
+// deployed: the versioned cache first, the network for anything not in it
+async function cacheFirst(req) {
+  const cache = await caches.open(CACHE);
+  const hit = await lookup(cache, req);
+  if (hit) return hit;
+  try {
+    return await fetch(req);
+  } catch (err) {
+    if (req.mode === 'navigate') return (await cache.match('./')) || Response.error();
+    throw err;
+  }
+}
+
+// development: always the network (revalidating with the server), keeping a copy for offline
+async function networkFirst(req) {
+  const cache = await caches.open(CACHE);
+  try {
+    const res = await fetch(req, { cache: 'no-cache' });
+    if (res.ok && res.type === 'basic') cache.put(req, res.clone());
+    return res;
+  } catch (err) {
+    const hit = (await lookup(cache, req)) || (req.mode === 'navigate' && (await cache.match('./')));
+    if (hit) return hit;
+    throw err;
+  }
+}
+
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
-  e.respondWith((async () => {
-    const cache = await caches.open(CACHE);
-    // shared links carry ?seed=…&theme=…, which is still the same page
-    const hit = await cache.match(req, { ignoreSearch: req.mode === 'navigate' });
-    if (hit) return hit;
-    try {
-      return await fetch(req);
-    } catch (err) {
-      if (req.mode === 'navigate') return (await cache.match('./')) || Response.error();
-      throw err;
-    }
-  })());
+  e.respondWith(DEV ? networkFirst(req) : cacheFirst(req));
 });

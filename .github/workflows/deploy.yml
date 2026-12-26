@@ -1,0 +1,58 @@
+# Deploys the web version to GitHub Pages on every push to main.
+#
+# Only what the site needs goes up: the root index.html (which redirects to web/) and web/.
+# The service worker's cache VERSION placeholder is replaced with the short commit SHA in
+# the deployed copy only, so installed copies pick up every deploy. Nothing is committed back.
+
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:        # lets you re-run a deploy from the Actions tab
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# one deploy at a time; a newer push waits for the running one instead of cancelling it
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Assemble the site
+        run: |
+          set -euo pipefail
+          mkdir _site
+          cp index.html _site/
+          cp -r web _site/web
+          sha="${GITHUB_SHA::7}"
+          sed -i "s/'__BUILD__'/'${sha}'/" _site/web/sw.js
+          # fail the deploy rather than ship a service worker still in development mode
+          grep -q "const VERSION = '${sha}';" _site/web/sw.js
+          echo "service worker cache version: ${sha}"
+          du -sh _site
+          find _site -type f | sort
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
