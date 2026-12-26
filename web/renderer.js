@@ -13,6 +13,20 @@ export const RAMP = ' .:-=+*#%@';
 export const BG_TOP = [8, 9, 22];
 export const BG_BOTTOM = [22, 24, 44];
 
+// Bloom-in when a bouquet appears (seconds from the start): the wrap fades in, stems grow up
+// out of it with the leaves unfolding, then the flower heads open one after another, lowest
+// first. The builder tags every point with its group, how far along its stem or leaf it is,
+// an anchor to grow from, and (for heads) its own start delay.
+export const GROW_GROUP = { wrap: 0, stem: 1, leaf: 2, dome: 3, head: 4, along: 5 };
+export const GROW = {
+  wrapFade: 0.25,
+  stemStart: 0.08, stemDur: 0.5,
+  domeStart: 0.18, domeDur: 0.5,
+  leafStart: 0.2, leafDur: 0.5,
+  headStart: 0.45, headSpread: 0.8, headDur: 0.45, alongDur: 0.55,
+};
+GROW.total = GROW.headStart + GROW.headSpread + Math.max(GROW.headDur, GROW.alongDur) + 0.05;
+
 const AMBIENT = 0.12;
 const WRAP = 0.35;                   // light wraps a little past the terminator, so shadows aren't black
 const FILL_STRENGTH = 0.35;
@@ -84,6 +98,47 @@ export class Renderer {
     this.zs = new Float32Array(c.n);
     this.vxs = new Float32Array(c.n);
     this.vys = new Float32Array(c.n);
+    this.Pg = null;   // grown positions and visibility, only allocated while a bouquet blooms in
+    this.Vg = null;
+  }
+
+  // Where every point is t seconds into the bloom, and how visible it is (0 = not there yet).
+  // Only runs while a bouquet is growing; afterwards frames use the cloud as is.
+  grow(t) {
+    const c = this.c, n = c.n, P = c.P, A = c.anchors, { ag, at, ad, aa } = c, G = GROW, GG = GROW_GROUP;
+    if (!this.Pg) { this.Pg = new Float32Array(n * 3); this.Vg = new Float32Array(n); }
+    const Pg = this.Pg, V = this.Vg;
+    const cl = (x) => (x < 0 ? 0 : x > 1 ? 1 : x), out = (x) => 1 - (1 - x) ** 3;
+    // a gentle overshoot as a head opens (about 5% past full size)
+    const back = (x) => { const c1 = 1.1, c3 = c1 + 1, u = x - 1; return 1 + c3 * u * u * u + c1 * u * u; };
+    // per-group values that are the same for every point in the group
+    const wrapV = cl(t / G.wrapFade);
+    const stemFront = out(cl((t - G.stemStart) / G.stemDur)) * 1.08;
+    const leafK = cl((t - G.leafStart) / G.leafDur), leafS = 0.25 + 0.75 * out(leafK), leafFront = leafK * 1.1;
+    const domeK = cl((t - G.domeStart) / G.domeDur), domeS = 0.35 + 0.65 * out(domeK), domeV = cl(domeK * 2);
+    for (let i = 0; i < n; i++) {
+      const g = ag[i];
+      let s = 1, v;
+      if (g === GG.wrap) v = wrapV;
+      else if (g === GG.stem) v = cl((stemFront - at[i]) / 0.08);
+      else if (g === GG.leaf) { v = cl((leafFront - at[i]) / 0.1); s = leafS; }
+      else if (g === GG.dome) { v = domeV; s = domeS; }
+      else if (g === GG.head) {
+        const k = (t - ad[i]) / G.headDur;
+        if (k <= 0) v = 0;
+        else { v = cl(k * 4); s = k >= 1 ? 1 : 0.04 + 0.96 * back(k); }
+      } else {   // lavender, baby's breath: grow out along their length
+        const k = cl((t - ad[i]) / G.alongDur);
+        v = cl((out(k) * 1.05 - at[i]) / 0.1); s = 0.7 + 0.3 * out(k);
+      }
+      const j = i * 3;
+      V[i] = v;
+      if (s === 1) { Pg[j] = P[j]; Pg[j + 1] = P[j + 1]; Pg[j + 2] = P[j + 2]; }
+      else {
+        const a = aa[i] * 3;
+        Pg[j] = A[a] + (P[j] - A[a]) * s; Pg[j + 1] = A[a + 1] + (P[j + 1] - A[a + 1]) * s; Pg[j + 2] = A[a + 2] + (P[j + 2] - A[a + 2]) * s;
+      }
+    }
   }
 
   setGrid(w, h) {
@@ -101,10 +156,14 @@ export class Renderer {
     this.box = null;                            // covered cells {x0, y0, x1, y1}, ends exclusive
   }
 
-  // opts: { angle, tilt, K, cx, cy, aspect, palette, fog, ao, spec, fade }
+  // opts: { angle, tilt, K, cx, cy, aspect, palette, fog, ao, spec, fade, grow }
+  // grow: seconds into the bloom-in, or null/undefined for the fully grown bouquet
   frame(o) {
     const c = this.c, w = this.w, h = this.h, D = CAMERA_DIST;
-    const { P, N, ma, mb, mt, obj, aoF, aoB, spec: specMat, n } = c;
+    const { N, ma, mb, mt, obj, aoF, aoB, spec: specMat, n } = c;
+    let P = c.P, V = null;
+    if (o.grow != null) { this.grow(o.grow); P = this.Pg; V = this.Vg; }
+    else if (this.Pg) { this.Pg = null; this.Vg = null; }
     const aoBuild = c.ao, pal = o.palette;
     const R = viewMatrix(o.angle, o.tilt);
     const [r00, r01, r02, r10, r11, r12, r20, r21, r22] = R;
@@ -114,6 +173,7 @@ export class Renderer {
     // pass 1: project every point and keep the nearest depth per cell
     zbuf.fill(-Infinity);
     for (let i = 0; i < n; i++) {
+      if (V !== null && V[i] === 0) { cell[i] = -1; continue; }   // not grown in yet
       const k = i * 3, x = P[k], y = P[k + 1], z = P[k + 2];
       const vz = r20 * x + r21 * y + r22 * z, f = D / (D - vz);
       const vx = r00 * x + r01 * y + r02 * z;
@@ -183,6 +243,10 @@ export class Renderer {
             r += (255 - r) * sc; g += (255 - g) * sc; b += (255 - b) * sc;   // tint toward white
           }
         }
+      }
+      if (V !== null && V[i] < 1) {   // still fading in as it grows
+        const v = V[i];
+        lum *= v; r = fr + (r - fr) * v; g = fg + (g - fg) * v; b = fb + (b - fb) * v;
       }
       cnt[ci]++; sl[ci] += lum; sr[ci] += r; sg[ci] += g; sb[ci] += b;
     }

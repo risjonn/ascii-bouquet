@@ -2,7 +2,7 @@
 // bouquets, runs the render loop (30 fps, or 24 on slow devices), and wires up the controls.
 
 import { Design, THEMES, Rng, buildForView, DENSITY } from './builder.js';
-import { Renderer, Painter, fitGeometry, layoutFit, ASPECT, TURN_SECONDS } from './renderer.js';
+import { Renderer, Painter, fitGeometry, layoutFit, ASPECT, TURN_SECONDS, GROW } from './renderer.js';
 
 const TAU = Math.PI * 2;
 const TILT_LANDSCAPE = 20;        // bouquet.py's tilt
@@ -57,6 +57,7 @@ let reduced = motionQuery.matches;
 // a speed someone set with the slider always wins over the default
 const speed = () => state.speedUser ?? (reduced ? REDUCED_SPEED : 1);
 let fade = 0, fadeTarget = 1;
+let growT0 = null, growFixed = null;   // bloom-in clock for a new bouquet (growFixed: frozen time, for testing)
 const view = { K: 1, cx: 0, cy: 0 }, target = { K: 1, cx: 0, cy: 0 };
 
 // colours, blending smoothly when the theme changes
@@ -199,17 +200,19 @@ function swapIn(entry, inPlace = false) {
   rend.setCloud(entry.cloud);
   current = entry;
   pending = null;
-  gov.hold(GOV_HOLD.swap);
+  gov.hold(inPlace || reduced ? GOV_HOLD.swap : GROW.total * 1000 + 500);   // don't judge frame times mid-bloom
   frameStats.covered.length = 0;
   if (!inPlace) {
     palPrev = palCur = entry.design.palette(entry.cloud.keys);
     palMix = new Float32Array(palCur.length);
     palT0 = -1e9;
-    fade = 0; fadeTarget = 1;
+    // a new bouquet blooms in; with reduced motion it just fades in quickly
+    if (reduced) { growT0 = null; fade = 0; } else { growT0 = performance.now(); fade = 1; }
+    fadeTarget = 1;
     updateTarget(true);
     loadingEl.classList.add('gone');
     toast(`~ ${entry.design.theme.name} ~`);
-    if (!hint.scheduled) { hint.scheduled = true; setTimeout(maybeShowHint, 700); }   // once it has faded in
+    if (!hint.scheduled) { hint.scheduled = true; setTimeout(maybeShowHint, reduced ? 700 : GROW.total * 1000 + 300); }   // once it's in
   } else {
     updateTarget(false);
   }
@@ -355,7 +358,7 @@ function step(dt, now) {
   }
   // fade out the old bouquet, swap, fade the new one in
   if (fade !== fadeTarget) {
-    const [tin, tout] = reduced ? [0.25, 0.12] : [0.6, 0.2];
+    const [tin, tout] = reduced ? [0.25, 0.12] : [0.6, 0.3];   // the old bouquet fades out in 0.3 s
     fade = fadeTarget > fade ? Math.min(fadeTarget, fade + dt / tin) : Math.max(fadeTarget, fade - dt / tout);
     dirty = true;
   }
@@ -367,7 +370,7 @@ function step(dt, now) {
     const d = target[key] - view[key];
     if (Math.abs(d) > 1e-3) { view[key] += d * k; moving = true; } else view[key] = target[key];
   }
-  return moving || drag || spinVel !== 0 || tiltOff !== 0 || now - palT0 < 1000 || dirty;
+  return moving || drag || spinVel !== 0 || tiltOff !== 0 || now - palT0 < 1000 || growT0 !== null || growFixed !== null || dirty;
 }
 
 function tick(now) {
@@ -383,10 +386,16 @@ function tick(now) {
   if (!current || !grid) return;
   if (!animating) { gov.samples.length = 0; return; }   // paused and still: draw nothing
 
+  let grow = growFixed;
+  if (grow === null && growT0 !== null) {
+    grow = (now - growT0) / 1000;
+    if (grow >= GROW.total) { grow = null; growT0 = null; }
+  }
   const t0 = performance.now();
   rend.frame({
     angle, tilt: tilt() + tiltOff, K: view.K, cx: view.cx, cy: view.cy, aspect: grid.aspect,
-    palette: palette(now), fog: state.fog, ao: state.shadows, spec: state.highlights, fade: easeOut(fade),
+    palette: palette(now), fog: state.fog, ao: state.shadows, spec: state.highlights,
+    fade: fadeTarget === 0 ? fade : easeOut(fade), grow,   // the exit fades evenly over its 0.3 s
   });
   const t1 = performance.now();
   painter.paint(rend);
@@ -861,7 +870,7 @@ start();
 window.bouquet = {
   state,
   stats: () => ({
-    reducedMotion: reduced, speed: speed(), speedUser: state.speedUser, spinVel, tiltOff, angle,
+    reducedMotion: reduced, speed: speed(), speedUser: state.speedUser, spinVel, tiltOff, angle, growing: growT0 !== null,
     fps: frameStats.fps, targetFps: gov.fps, renderMs: median(frameStats.render), paintMs: median(frameStats.paint),
     points: current?.cloud.n ?? 0, covered: median(frameStats.covered), budget: current?.cloud.budget,
     grid: grid && { cols: grid.cols, rows: grid.rows, cw: grid.cw, ch: grid.ch, cellCss: grid.cw / grid.dpr, dpr: grid.dpr },
@@ -869,6 +878,7 @@ window.bouquet = {
     buildMs: current?.ms, theme: current?.design.theme.name, seed: current?.seed, ready: !!current && fade >= 1,
   }),
   setAngle: (a) => { angle = a; dirty = true; },
+  freezeGrow: (t) => { growFixed = t; dirty = true; },   // testing: hold the bloom at t seconds (null to release)
   // mean character (ramp index 1-9) and mean colour over the covered cells of the last frame
   brightness: () => {
     let n = 0, g = 0, c = 0;

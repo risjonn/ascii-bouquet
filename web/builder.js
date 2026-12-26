@@ -5,7 +5,7 @@
 // cloud of points with normals and materials, and bakeAO() darkens points that face
 // filled space. Nothing here touches the DOM, so it runs inside a Web Worker.
 
-import { fitGeometry, layoutFit, viewMatrix, SAMPLE_CELLS, CAMERA_DIST } from './renderer.js';
+import { fitGeometry, layoutFit, viewMatrix, SAMPLE_CELLS, CAMERA_DIST, GROW, GROW_GROUP } from './renderer.js';
 
 export const TAU = Math.PI * 2;
 const UP = [0, 1, 0];
@@ -348,7 +348,13 @@ class Cloud {
     this.P = new Buf(Float32Array); this.N = new Buf(Float32Array);
     this.ma = new Buf(Uint16Array); this.mb = new Buf(Uint16Array);
     this.mt = new Buf(Float32Array); this.ao = new Buf(Float32Array); this.ob = new Buf(Int16Array);
+    // bloom-in tags: group, position along a stem/leaf (0 base .. 1 tip), start delay, anchor
+    this.ag = new Buf(Uint8Array); this.at = new Buf(Float32Array); this.ad = new Buf(Float32Array); this.aa = new Buf(Uint16Array);
+    this.anchors = [];
+    this.tag = { g: GROW_GROUP.wrap, alongU: false, d: 0, a: 0 };
   }
+
+  anchor(p) { this.anchors.push(p); return this.anchors.length - 1; }
 
   mat(key) {
     if (!this.kidx.has(key)) { this.kidx.set(key, this.keys.length); this.keys.push(key); }
@@ -359,8 +365,9 @@ class Cloud {
     const { n, P, N } = g;
     const fa = getter(ma), fb = getter(mb), ft = getter(mt), fo = getter(ao);
     for (const b of [this.P, this.N]) b.reserve(n * 3);
-    for (const b of [this.ma, this.mb, this.mt, this.ao, this.ob]) b.reserve(n);
+    for (const b of [this.ma, this.mb, this.mt, this.ao, this.ob, this.ag, this.at, this.ad, this.aa]) b.reserve(n);
     const OP = this.P.a, ON = this.N.a, p0 = this.P.n, i0 = this.ma.n;
+    const tg = this.tag, U = tg.alongU ? g.U : null;
     for (let i = 0; i < n; i++) {
       const k = i * 3;
       let x = P[k] * scale, y = P[k + 1] * scale, z = P[k + 2] * scale;
@@ -378,14 +385,16 @@ class Cloud {
       ON[o] = nx; ON[o + 1] = ny; ON[o + 2] = nz;
       this.ma.a[i0 + i] = fa(i); this.mb.a[i0 + i] = fb(i);
       this.mt.a[i0 + i] = ft(i); this.ao.a[i0 + i] = fo(i); this.ob.a[i0 + i] = obj;
+      this.ag.a[i0 + i] = tg.g; this.at.a[i0 + i] = U ? U[i] : 0; this.ad.a[i0 + i] = tg.d; this.aa.a[i0 + i] = tg.a;
     }
     this.P.n += n * 3; this.N.n += n * 3;
-    for (const b of [this.ma, this.mb, this.mt, this.ao, this.ob]) b.n += n;
+    for (const b of [this.ma, this.mb, this.mt, this.ao, this.ob, this.ag, this.at, this.ad, this.aa]) b.n += n;
   }
 
   arrays() {
     return { n: this.ma.n, P: this.P.done(), N: this.N.done(), ma: this.ma.done(), mb: this.mb.done(),
-      mt: this.mt.done(), ao: this.ao.done(), obj: this.ob.done(), keys: this.keys.slice() };
+      mt: this.mt.done(), ao: this.ao.done(), obj: this.ob.done(), keys: this.keys.slice(),
+      ag: this.ag.done(), at: this.at.done(), ad: this.ad.done(), aa: this.aa.done(), anchors: Float32Array.from(this.anchors.flat()) };
   }
 }
 
@@ -678,7 +687,12 @@ export class Design {
   // ---------------------------------------------------------------- build
 
   build(s) {
-    const cl = new Cloud(), G = this.G;
+    const cl = new Cloud(), G = this.G, GG = GROW_GROUP;
+    const rimAnchor = cl.anchor([0, this.RIM_Y - 1, 0]);
+    // flower heads open one after another, lowest first, so the top of the bouquet opens last
+    const order = this.flowers.map((f, i) => i).sort((a, b) => this.flowers[a].pos[1] - this.flowers[b].pos[1]);
+    const delay = new Array(this.flowers.length);
+    order.forEach((i, rank) => { delay[i] = GROW.headStart + (order.length > 1 ? rank / (order.length - 1) : 0) * GROW.headSpread; });
     this.flowers.forEach((f, i) => {
       const { pos, axis } = f;
       // stem: straight up inside the paper, then out over the rim to the head
@@ -687,19 +701,36 @@ export class Design {
       const P2 = sub(pos, mul(axis, reach * 0.4)), P3 = sub(pos, mul(axis, 0.3));
       const r = f.kind !== 'lavender' && f.kind !== 'babys' ? 0.2 : 0.13;
       cl.obj = 1;
+      cl.tag = { g: GG.stem, alongU: true, d: 0, a: rimAnchor };      // grows from the wrap up to the head
       const st = tube(bezier(G, P1, P2, P3), r, s);
       cl.add(st, cl.mat('stem'), cl.mat('stem2'), 0.5 * f.tone, (i) => (0.45 + 0.55 * smoothstep(0, 0.75, st.U[i])) * FOLIAGE_DIM);
       const out = unit([pos[0] + 1e-6, 1e-6, pos[2] + 1e-6]);
       const E = add(sub(G, mul(out, Math.sin(f.th))), [0, -this.STEM_TAIL, 0]);
+      cl.tag = { g: GG.stem, alongU: false, d: 0, a: rimAnchor };     // the stub below the wrap is there from the start
       cl.add(tube(bezier(G, E), r, s), cl.mat('stem'), cl.mat('stem2'), 0.3 + 0.5 * f.tone, 0.55 * FOLIAGE_DIM);
-      // the head
+      // the head: opens from its own centre (lavender and baby's breath grow along their length)
       cl.obj = 10 + i;
+      const along = f.kind === 'lavender' || f.kind === 'babys';
+      cl.tag = { g: along ? GG.along : GG.head, alongU: false, d: delay[i], a: cl.anchor(pos) };
+      const start = cl.ma.n;
       const sc = headScale(f.kind) * this.HEAD_MUL;
       BUILDERS[f.kind](new Placer(cl, frame(axis, f.twist), pos, i, sc), new Rng(f.seed), s / sc);
+      if (along) {   // how far out from the base each point is, 0..1
+        const Pa = cl.P.a, T = cl.at.a;
+        let far = 1e-6;
+        for (let k = start; k < cl.ma.n; k++) far = Math.max(far, Math.hypot(Pa[k * 3] - pos[0], Pa[k * 3 + 1] - pos[1], Pa[k * 3 + 2] - pos[2]));
+        for (let k = start; k < cl.ma.n; k++) T[k] = Math.hypot(Pa[k * 3] - pos[0], Pa[k * 3 + 1] - pos[1], Pa[k * 3 + 2] - pos[2]) / far;
+      }
     });
     cl.obj = 2;
+    cl.tag = { g: GG.dome, alongU: false, d: 0, a: rimAnchor };
     this.buildFoliage(cl, s);
-    this.leaves.forEach((lf, j) => { cl.obj = 100 + j; this.buildLeaf(cl, lf, s); });
+    this.leaves.forEach((lf, j) => {
+      cl.obj = 100 + j;
+      cl.tag = { g: GG.leaf, alongU: true, d: 0, a: cl.anchor(lf.base) };   // unfolds from its base
+      this.buildLeaf(cl, lf, s);
+    });
+    cl.tag = { g: GG.wrap, alongU: false, d: 0, a: rimAnchor };
     cl.obj = 3;
     this.buildPaper(cl, s);
     cl.obj = 5;
@@ -989,4 +1020,4 @@ export function buildForView({ seed, view }) {
   };
 }
 
-export const transferables = (r) => [r.P, r.N, r.ma, r.mb, r.mt, r.ao, r.obj, r.aoF, r.aoB, r.spec].map((a) => a.buffer);
+export const transferables = (r) => [r.P, r.N, r.ma, r.mb, r.mt, r.ao, r.obj, r.aoF, r.aoB, r.spec, r.ag, r.at, r.ad, r.aa, r.anchors].map((a) => a.buffer);
