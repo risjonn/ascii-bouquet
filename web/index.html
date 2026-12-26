@@ -7,7 +7,13 @@
   <meta name="color-scheme" content="dark">
   <meta name="description" content="A slowly spinning 3D bouquet of flowers, drawn in coloured ASCII.">
   <title>ASCII Bouquet</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23080916'/%3E%3Ctext x='16' y='23' font-family='monospace' font-size='20' text-anchor='middle' fill='%23f6a5c0'%3E@%3C/text%3E%3C/svg%3E">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.json">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Bouquet">
   <link rel="stylesheet" href="style.css">
   <script type="module" src="main.js"></script>
 </head>
@@ -37,6 +43,20 @@
       <span>more</span>
     </button>
   </nav>
+
+  <div id="job" class="job" role="status" aria-live="polite" hidden>
+    <div class="job-row">
+      <span id="job-text">preparing video…</span>
+      <button type="button" id="job-cancel" class="job-btn">cancel</button>
+    </div>
+    <div class="job-bar" id="job-bar"><span id="job-fill"></span></div>
+    <div class="job-row job-done" id="job-done" hidden>
+      <button type="button" id="job-share" class="job-btn">share</button>
+      <button type="button" id="job-save" class="job-btn">save</button>
+      <button type="button" id="job-close" class="job-btn" aria-label="Close">close</button>
+    </div>
+    <p class="job-note" id="job-note" hidden></p>
+  </div>
 
   <div id="backdrop" class="backdrop" hidden></div>
 
@@ -71,11 +91,11 @@
     </section>
 
     <section class="group">
-      <div class="soon-grid">
-        <button type="button" disabled>video <small>soon</small></button>
-        <button type="button" disabled>screenshot <small>soon</small></button>
-        <button type="button" disabled>copy link <small>soon</small></button>
-        <button type="button" disabled>fullscreen <small>soon</small></button>
+      <div class="actions">
+        <button type="button" id="act-video">video <small id="act-video-sub">one turn, loops</small></button>
+        <button type="button" id="act-shot">screenshot <small>png</small></button>
+        <button type="button" id="act-link"><span id="act-link-label">copy link</span> <small>this bouquet</small></button>
+        <button type="button" id="act-fs"><span id="act-fs-label">fullscreen</span> <small>f</small></button>
       </div>
     </section>
 

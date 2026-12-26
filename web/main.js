@@ -36,7 +36,10 @@ const state = {
   seed: params.has('seed') ? parseInt(params.get('seed'), 10) >>> 0 : randomSeed(),
   paused: false, speed: 1, tiltUser: null, zoom: 1, fog: true, shadows: true, highlights: true,
 };
+// a shared link: ?seed=…&theme=…&r=… (r: how many times the colours were changed, so the
+// link gives exactly the colours that were on screen)
 let firstTheme = params.get('theme');
+let firstRecolor = Math.max(0, parseInt(params.get('r'), 10) || 0);
 let debug = params.has('debug');
 
 let grid = null;          // character grid in device pixels
@@ -50,7 +53,8 @@ let fade = 0, fadeTarget = 1;
 const view = { K: 1, cx: 0, cy: 0 }, target = { K: 1, cx: 0, cy: 0 };
 
 // colours, blending smoothly when the theme changes
-let palPrev = null, palCur = null, palMix = null, palT0 = -1e9, recolors = 0;
+let palPrev = null, palCur = null, palMix = null, palT0 = -1e9;
+const recolorRng = (seed, r) => new Rng((seed ^ Math.imul(r, 0x9e3779b9)) >>> 0);
 
 const portrait = () => grid.cssH > grid.cssW;
 const tilt = () => state.tiltUser ?? (portrait() ? TILT_PORTRAIT : TILT_LANDSCAPE);
@@ -152,7 +156,8 @@ function send(req) {
 function requestBuild(kind, seed = state.seed) {
   const id = ++reqId;
   lastReq = {
-    id, kind, seed, themeName: kind === 'new' ? firstTheme : null, t0: performance.now(),
+    id, kind, seed, t0: performance.now(),
+    themeName: kind === 'new' ? firstTheme : null, recolor: kind === 'new' ? firstRecolor : 0,
     msg: { id, seed, view: { cols: grid.cols, rows: grid.rows, aspect: grid.aspect, region: fitRegion(), tilt: tilt(), zoom: state.zoom } },
   };
   send(lastReq);
@@ -167,9 +172,16 @@ function onBuilt(id, cloud) {
   clearTimeout(growingTimer);
   const ms = Math.round(performance.now() - req.t0);
   const inPlace = req.kind !== 'new' && current && current.seed === req.seed;
-  const design = inPlace ? current.design : new Design(req.seed, req.themeName);
-  if (req.kind === 'new') firstTheme = null;
-  const entry = { cloud, design, seed: req.seed, geo: geometryFor(cloud), ms };
+  let design, recolor = 0;
+  const linkTheme = THEMES.find((t) => t.name === req.themeName);
+  if (inPlace) ({ design, recolor } = current);
+  else if (linkTheme && req.recolor > 0) {
+    design = new Design(req.seed);
+    design.recolor(recolorRng(req.seed, req.recolor), linkTheme);
+    recolor = req.recolor;
+  } else design = new Design(req.seed, req.themeName);
+  if (req.kind === 'new') { firstTheme = null; firstRecolor = 0; }
+  const entry = { cloud, design, recolor, seed: req.seed, geo: geometryFor(cloud), ms };
   if (inPlace) swapIn(entry, true);
   else if (!current) swapIn(entry);
   else { pending = entry; fadeTarget = 0; }
@@ -232,7 +244,7 @@ function nextTheme() {
   const now = performance.now();
   const theme = THEMES[(THEMES.indexOf(current.design.theme) + 1) % THEMES.length];
   palPrev = Float32Array.from(palette(now));
-  current.design.recolor(new Rng((current.seed ^ Math.imul(++recolors, 0x9e3779b9)) >>> 0), theme);
+  current.design.recolor(recolorRng(current.seed, ++current.recolor), theme);
   palCur = current.design.palette(current.cloud.keys);
   palT0 = now;
   toast(`~ ${theme.name} ~`);
@@ -274,7 +286,7 @@ const gov = {
     if (debug) console.log('quality:', msg);
   },
   sample(work, gap, now) {
-    if (now < this.holdUntil || lastReq) return;
+    if (now < this.holdUntil || lastReq || exporting) return;   // an export competes for the CPU: don't judge
     this.samples.push({ t: now, work, gap });
     if (now - this.samples[0].t < GOV_WINDOW_MS) return;
     const w = median(this.samples.map((s) => s.work)), g = median(this.samples.map((s) => s.gap));
@@ -462,6 +474,7 @@ window.addEventListener('keydown', (e) => {
   else if (key === 'n') newBouquet();
   else if (key === 'c') nextTheme();
   else if (key === 'd') { debug = !debug; debugEl.hidden = !debug; if (debug && current) drawDebug(); }
+  else if (key === 'f' && fullscreenSupported) toggleFullscreen();
 });
 
 // tapped buttons drop focus, so space goes back to pausing instead of pressing them again
@@ -552,6 +565,200 @@ function syncTiltSlider() {
 
 for (const id of ['fog', 'shadows', 'highlights']) {
   $(id).addEventListener('change', (e) => { state[id] = e.target.checked; dirty = true; });
+}
+
+// --------------------------------------------------------------------------
+// share and export: screenshot, video, link, fullscreen
+// --------------------------------------------------------------------------
+
+const coarse = () => window.matchMedia('(pointer: coarse)').matches;
+const fileName = (ext) => `bouquet-${current.seed}-${current.design.theme.name}.${ext}`;
+const canShareFile = (file) => coarse() && !!navigator.canShare && navigator.canShare({ files: [file] });
+
+function download(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+// phones get the share sheet (Save Image / Save Video / send to someone); elsewhere it downloads
+async function shareOrSave(file) {
+  if (canShareFile(file)) {
+    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  download(file, file.name);
+}
+
+function dataUrlToBlob(url) {
+  const [head, b64] = url.split(',');
+  const bin = atob(b64), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: head.slice(5, head.indexOf(';')) });
+}
+
+function screenshot() {
+  if (!current) return;
+  // synchronous, so the share sheet still counts as a response to the tap
+  const file = new File([dataUrlToBlob(canvas.toDataURL('image/png'))], fileName('png'), { type: 'image/png' });
+  shareOrSave(file);
+  toast('screenshot');
+}
+
+function shareUrl() {
+  const u = new URL(location.href);
+  u.search = '';
+  u.searchParams.set('seed', current.seed);
+  u.searchParams.set('theme', current.design.theme.name);
+  if (current.recolor) u.searchParams.set('r', current.recolor);
+  u.hash = '';
+  return u.toString();
+}
+
+async function copyLink() {
+  if (!current) return;
+  const url = shareUrl();
+  if (coarse() && navigator.share) {
+    try { await navigator.share({ title: 'ASCII Bouquet', url }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    toast('link copied');
+  } catch {
+    // no async clipboard (e.g. not a secure context): the old way
+    const ta = Object.assign(document.createElement('textarea'), { value: url, readOnly: true });
+    ta.style.cssText = 'position:fixed;opacity:0;left:0;top:0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand && document.execCommand('copy');
+    ta.remove();
+    if (ok) toast('link copied');
+    else window.prompt('Copy this link', url);
+  }
+}
+
+const fullscreenSupported = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+function toggleFullscreen() {
+  const el = document.documentElement;
+  if (fsElement()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+  else (el.requestFullscreen || el.webkitRequestFullscreen).call(el);
+}
+for (const ev of ['fullscreenchange', 'webkitfullscreenchange'])
+  document.addEventListener(ev, () => { $('act-fs-label').textContent = fsElement() ? 'exit fullscreen' : 'fullscreen'; });
+
+// --- video ---------------------------------------------------------------
+
+const job = {
+  el: $('job'), text: $('job-text'), fill: $('job-fill'), bar: $('job-bar'), cancel: $('job-cancel'),
+  done: $('job-done'), share: $('job-share'), save: $('job-save'), close: $('job-close'), note: $('job-note'),
+};
+let exporting = null, exported = null;
+
+function showJob(text, note = '') {
+  job.el.hidden = false;
+  job.text.textContent = text;
+  job.note.textContent = note;
+  job.note.hidden = !note;
+}
+
+function hideJob() {
+  job.el.hidden = true;
+  exported = null;
+}
+
+// build the bouquet again for the video's own grid, in a worker of its own
+function buildForVideo(msg, signal) {
+  if (noWorker) return Promise.resolve(buildForView(msg));
+  return new Promise((resolve, reject) => {
+    const w = new Worker(new URL('./build-worker.js', import.meta.url), { type: 'module' });
+    const stop = () => { w.terminate(); reject(new DOMException('Export cancelled', 'AbortError')); };
+    signal.addEventListener('abort', stop, { once: true });
+    w.onmessage = (e) => {
+      signal.removeEventListener('abort', stop);
+      w.terminate();
+      if (e.data.ok) resolve(e.data.cloud); else reject(new Error(e.data.error));
+    };
+    w.onerror = (e) => { w.terminate(); e.preventDefault?.(); resolve(buildForView(msg)); };
+    w.postMessage({ id: 1, ...msg });
+  });
+}
+
+async function exportVideo() {
+  if (!current || exporting) return;
+  closePanel();
+  const ac = new AbortController();
+  exporting = ac;
+  exported = null;
+  job.done.hidden = true;
+  job.save.hidden = false;
+  job.cancel.hidden = false;
+  job.bar.hidden = false;
+  job.fill.style.width = '0%';
+  showJob('preparing video…');
+  const started = performance.now();
+  const seed = current.seed, design = current.design;
+  try {
+    const ex = await import('./export.js');
+    const path = await ex.supportedPath();
+    if (!path) throw new Error('this browser can’t make videos');
+    if (path === 'mediarecorder') showJob('preparing video…', 'This browser has no WebCodecs, so the video is recorded in real time and may stutter.');
+    const view = ex.videoView();
+    const vt = state.tiltUser ?? TILT_PORTRAIT;    // the video is portrait
+    const cloud = await buildForVideo({ seed, view: { cols: view.cols, rows: view.rows, aspect: view.aspect, region: view.region, tilt: vt, zoom: state.zoom } }, ac.signal);
+    const seconds = TURN_SECONDS / clamp(state.speed || 1, 0.5, 2);
+    const run = path === 'webcodecs' ? ex.encodeLoop : ex.recordLoop;
+    const result = await run({
+      cloud, view, palette: design.palette(cloud.keys), tilt: vt, zoom: state.zoom,
+      fog: state.fog, ao: state.shadows, spec: state.highlights, seconds, signal: ac.signal,
+      onProgress: (p) => { job.fill.style.width = `${(p * 100).toFixed(1)}%`; job.text.textContent = `rendering video · ${Math.round(p * 100)}%`; },
+    });
+    const name = `bouquet-${seed}-${design.theme.name}.${result.ext}`;
+    exported = new File([result.blob], name, { type: result.blob.type });
+    const mb = (result.blob.size / 1e6).toFixed(1), secs = ((performance.now() - started) / 1000).toFixed(0);
+    showJob(`video ready · ${seconds.toFixed(0)} s loop, ${mb} MB`, job.note.hidden ? '' : job.note.textContent);
+    job.cancel.hidden = true;
+    job.bar.hidden = true;
+    job.done.hidden = false;
+    job.share.hidden = !canShareFile(exported);
+    window.bouquetLastExport = { name, size: result.blob.size, frames: result.frames, codec: result.codec, ms: performance.now() - started };
+    if (debug) console.log(`video: ${result.frames} frames, ${result.codec}, ${mb} MB in ${secs} s`);
+  } catch (e) {
+    if (e.name === 'AbortError') hideJob();
+    else {
+      console.error(e);
+      showJob(`couldn’t make the video: ${e.message || e}`);
+      job.cancel.hidden = true; job.bar.hidden = true; job.done.hidden = false;
+      job.share.hidden = true; job.save.hidden = true;
+    }
+  } finally {
+    exporting = null;
+  }
+}
+
+job.cancel.addEventListener('click', () => exporting && exporting.abort());
+job.close.addEventListener('click', () => { job.save.hidden = false; hideJob(); });
+job.save.addEventListener('click', () => exported && download(exported, exported.name));
+job.share.addEventListener('click', () => exported && shareOrSave(exported));
+
+onTap($('act-video'), exportVideo);
+onTap($('act-shot'), screenshot);
+onTap($('act-link'), copyLink);
+onTap($('act-fs'), toggleFullscreen);
+$('act-fs').hidden = !fullscreenSupported;   // e.g. iPhone Safari
+if (coarse() && navigator.share) $('act-link-label').textContent = 'share link';
+if (typeof MediaRecorder === 'undefined' && typeof VideoEncoder === 'undefined') {
+  $('act-video').disabled = true;
+  $('act-video-sub').textContent = 'not supported here';
+}
+
+// installable app: cache the files so it opens offline (only on https or localhost)
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch((e) => console.warn('service worker:', e));
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController) toast('updated · reload for the new version', 4000); });
 }
 
 // --------------------------------------------------------------------------

@@ -1,0 +1,17 @@
+{
+  "name": "ASCII Bouquet",
+  "short_name": "Bouquet",
+  "description": "A slowly spinning 3D bouquet of flowers, drawn in coloured ASCII.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#080916",
+  "theme_color": "#080916",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

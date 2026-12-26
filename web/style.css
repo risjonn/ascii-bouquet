@@ -297,20 +297,61 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 5px 
 .toggle input:focus-visible { outline: 1px solid var(--ink-faint); outline-offset: 2px; }
 
 
-.soon-grid {
+.actions {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
 }
-.soon-grid button {
-  min-height: 44px;
-  border: 1px dashed var(--line);
+.actions button {
+  min-height: 48px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
   border-radius: 12px;
-  background: transparent;
-  color: var(--ink-faint);
-  cursor: not-allowed;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--ink);
+  cursor: pointer;
+  transition: background-color 0.2s;
 }
-.soon-grid small { display: block; font-size: 9.5px; letter-spacing: 0.08em; opacity: 0.7; }
+.actions button:active { background: rgba(255, 255, 255, 0.08); }
+@media (hover: hover) { .actions button:hover { background: rgba(255, 255, 255, 0.06); } }
+.actions button:disabled { color: var(--ink-faint); cursor: not-allowed; background: transparent; }
+.actions button:focus-visible { outline: 1px solid var(--ink-faint); outline-offset: 1px; }
+.actions small { display: block; font-size: 9.5px; letter-spacing: 0.06em; color: var(--ink-faint); }
+.actions [hidden] { display: none; }
+
+/* --- export progress card ------------------------------------------- */
+
+.job {
+  position: fixed;
+  left: 50%;
+  bottom: calc(80px + var(--safe-b));
+  transform: translateX(-50%);
+  width: min(380px, calc(100vw - 24px));
+  padding: 10px 12px 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  z-index: 15;
+  font-size: 12px;
+  color: var(--ink-dim);
+}
+.job[hidden] { display: none; }
+.job-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 36px; }
+.job-row [hidden] { display: none; }
+.job-done { justify-content: flex-end; }
+.job-btn {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--ink);
+  cursor: pointer;
+}
+.job-btn[hidden] { display: none; }
+.job-bar { height: 2px; margin-top: 4px; border-radius: 1px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
+.job-bar span { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.15s linear; }
+.job-note { margin: 8px 0 0; font-size: 10.5px; color: var(--ink-faint); }
 
 .dedication {
   margin: 14px 0 0;
@@ -344,6 +385,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 5px 
   .grab { display: none; }
   .close { display: block; }
   .backdrop { display: none; }
+  .job { bottom: calc(96px + var(--safe-b)); }
   .bar {
     left: 50%;
     right: auto;

@@ -1,5 +1,7 @@
 # ASCII Bouquet
 
+**Open it in your browser:** [LIVE-SITE-URL](LIVE-SITE-URL) (works on phones, and can be installed as an app)
+
 ![A 3D bouquet of flowers drawn in coloured ASCII, spinning](recordings/bouquet.gif)
 
 A 3D bouquet of daisies, roses, tulips, lilies, lavender and baby's breath that spins forever in your terminal, drawn in shaded, coloured ASCII, like [donut.c](https://www.a1k0n.net/2011/07/20/donut-math.html) with flowers.
@@ -82,6 +84,15 @@ GIFs are kept under about 15 MB; if one would be bigger, the font size or frame 
 6. **Draw it as text.** Brightness picks a character from ` .:-=+*#%@` (dark to bright), and the colour of the part, scaled by the same brightness, becomes a 24-bit terminal colour. The frame is sent as one string, and only rows that changed are redrawn, so it doesn't flicker. Everything is done with numpy array operations, so it holds 30 frames a second.
 
 Recording uses the exact same renderer, then draws the characters into images with Pillow and hands them to ffmpeg or the GIF writer.
+
+## Web version
+
+[`web/`](web/) is the same bouquet for the browser: plain HTML, CSS and JavaScript modules with no build step, made for phones first. It has the round bouquet only, drag to turn it, and can save a screenshot, export one full turn as a looping MP4, share a link to the exact bouquet, and install as an app that works offline.
+
+- Run it locally: `python -m http.server` in this folder, then open `http://localhost:8000/web/`.
+- GitHub Pages: publish the repository root; the site is then at `https://<user>.github.io/<repo>/web/`. All paths are relative.
+- Updating a deployed site: change `VERSION` in [`web/sw.js`](web/sw.js), or installed copies keep serving the files they cached.
+- Video export, link sharing and the app install need HTTPS (or `localhost`).
 
 ## Checking renders
 
