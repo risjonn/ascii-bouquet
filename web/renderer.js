@@ -14,13 +14,13 @@ export const BG_TOP = [8, 9, 22];
 export const BG_BOTTOM = [22, 24, 44];
 
 // Bloom-in when a bouquet appears (seconds from the start): the wrap fades in, stems grow up
-// out of it with the leaves unfolding, then the flower heads open one after another, lowest
-// first. The builder tags every point with its group, how far along its stem or leaf it is,
-// an anchor to grow from, and (for heads) its own start delay.
+// from the paper rim with the leaves unfolding, then the flower heads open one after another,
+// front-facing ones first and the crown last. The builder tags every point with its group,
+// how far along its stem or leaf it is and an anchor to grow from; startBloom() orders the heads.
 export const GROW_GROUP = { wrap: 0, stem: 1, leaf: 2, dome: 3, head: 4, along: 5 };
 export const GROW = {
   wrapFade: 0.25,
-  stemStart: 0.08, stemDur: 0.5,
+  stemStart: 0.08, stemDur: 0.52,
   domeStart: 0.18, domeDur: 0.5,
   leafStart: 0.2, leafDur: 0.5,
   headStart: 0.45, headSpread: 0.8, headDur: 0.45, alongDur: 0.55,
@@ -92,22 +92,45 @@ const smooth = (a, b, x) => { let t = (x - a) / (b - a); t = t < 0 ? 0 : t > 1 ?
 export class Renderer {
   constructor() { this.c = null; this.w = 0; this.h = 0; }
 
+  // Scratch buffers are kept and reused when the next cloud fits (with some headroom), so
+  // swapping in a new bouquet doesn't allocate megabytes on the frame its bloom starts.
   setCloud(c) {
     this.c = c;
-    this.cell = new Int32Array(c.n);
-    this.zs = new Float32Array(c.n);
-    this.vxs = new Float32Array(c.n);
-    this.vys = new Float32Array(c.n);
-    this.Pg = null;   // grown positions and visibility, only allocated while a bouquet blooms in
-    this.Vg = null;
+    const fit = (a, Type, len) => (a && a.length >= len ? a : new Type(Math.ceil(len * 1.2)));
+    this.cell = fit(this.cell, Int32Array, c.n);
+    this.zs = fit(this.zs, Float32Array, c.n);
+    this.vxs = fit(this.vxs, Float32Array, c.n);
+    this.vys = fit(this.vys, Float32Array, c.n);
+    this.Pg = fit(this.Pg, Float32Array, c.n * 3);   // grown positions and visibility, used while blooming
+    this.Vg = fit(this.Vg, Float32Array, c.n);
+    this.anchorDelay = null;
+  }
+
+  // Order the flower heads for the bloom, seen from where the bouquet is now: the ones facing the
+  // camera open first, the back ones last, and the crown (flower 0) at the very end.
+  startBloom(angle, tiltDeg) {
+    const c = this.c, R = viewMatrix(angle, tiltDeg), heads = [];
+    for (let f = 0; f < c.headAnchor.length; f++) {
+      const ax = c.headAxis[f * 3], ay = c.headAxis[f * 3 + 1], az = c.headAxis[f * 3 + 2];
+      heads.push({ a: c.headAnchor[f], facing: R[6] * ax + R[7] * ay + R[8] * az, crown: f === 0 ? 1 : 0 });
+    }
+    heads.sort((p, q) => p.crown - q.crown || q.facing - p.facing);
+    const d = new Float32Array(c.anchors.length / 3), last = Math.max(1, heads.length - 1);
+    heads.forEach((h, rank) => { d[h.a] = GROW.headStart + (rank / last) * GROW.headSpread; });
+    this.anchorDelay = d;
+    this.bloomOrder = heads.map((h) => h.a);
+    this.headAnchors = heads.map((h) => h.a);
+    // parts that have finished growing are written once and then skipped
+    this.groupDone = new Uint8Array(6);
+    this.anchorDone = new Uint8Array(c.anchors.length / 3);
   }
 
   // Where every point is t seconds into the bloom, and how visible it is (0 = not there yet).
   // Only runs while a bouquet is growing; afterwards frames use the cloud as is.
   grow(t) {
-    const c = this.c, n = c.n, P = c.P, A = c.anchors, { ag, at, ad, aa } = c, G = GROW, GG = GROW_GROUP;
-    if (!this.Pg) { this.Pg = new Float32Array(n * 3); this.Vg = new Float32Array(n); }
-    const Pg = this.Pg, V = this.Vg;
+    if (!this.anchorDelay) this.startBloom(0, 20);
+    const c = this.c, n = c.n, P = c.P, A = c.anchors, { ag, at, aa } = c, ad = this.anchorDelay, G = GROW, GG = GROW_GROUP;
+    const Pg = this.Pg, V = this.Vg, gd = this.groupDone, hd = this.anchorDone;
     const cl = (x) => (x < 0 ? 0 : x > 1 ? 1 : x), out = (x) => 1 - (1 - x) ** 3;
     // a gentle overshoot as a head opens (about 5% past full size)
     const back = (x) => { const c1 = 1.1, c3 = c1 + 1, u = x - 1; return 1 + c3 * u * u * u + c1 * u * u; };
@@ -118,18 +141,19 @@ export class Renderer {
     const domeK = cl((t - G.domeStart) / G.domeDur), domeS = 0.35 + 0.65 * out(domeK), domeV = cl(domeK * 2);
     for (let i = 0; i < n; i++) {
       const g = ag[i];
+      if (g < GG.head ? gd[g] : hd[aa[i]]) continue;   // finished growing: already in its final place
       let s = 1, v;
       if (g === GG.wrap) v = wrapV;
-      else if (g === GG.stem) v = cl((stemFront - at[i]) / 0.08);
+      else if (g === GG.stem) v = at[i] < 0 ? domeV : cl((stemFront - at[i]) / 0.08);   // inside the wrap: with the foliage
       else if (g === GG.leaf) { v = cl((leafFront - at[i]) / 0.1); s = leafS; }
       else if (g === GG.dome) { v = domeV; s = domeS; }
       else if (g === GG.head) {
-        const k = (t - ad[i]) / G.headDur;
+        const k = (t - ad[aa[i]]) / G.headDur;
         if (k <= 0) v = 0;
         else { v = cl(k * 4); s = k >= 1 ? 1 : 0.04 + 0.96 * back(k); }
       } else {   // lavender, baby's breath: grow out along their length
-        const k = cl((t - ad[i]) / G.alongDur);
-        v = cl((out(k) * 1.05 - at[i]) / 0.1); s = 0.7 + 0.3 * out(k);
+        const k = cl((t - ad[aa[i]]) / G.alongDur);
+        v = cl((out(k) * 1.1 - at[i]) / 0.1); s = 0.7 + 0.3 * out(k);   // reaches the tips fully by the end
       }
       const j = i * 3;
       V[i] = v;
@@ -139,6 +163,13 @@ export class Renderer {
         Pg[j] = A[a] + (P[j] - A[a]) * s; Pg[j + 1] = A[a + 1] + (P[j + 1] - A[a + 1]) * s; Pg[j + 2] = A[a + 2] + (P[j + 2] - A[a + 2]) * s;
       }
     }
+    // mark what this pass left fully grown (stems inside the wrap follow the foliage)
+    if (wrapV >= 1) gd[GG.wrap] = 1;
+    if (stemFront >= 1.08 && domeV >= 1) gd[GG.stem] = 1;
+    if (leafK >= 1) gd[GG.leaf] = 1;
+    if (domeK >= 1) gd[GG.dome] = 1;
+    const headEnd = Math.max(G.headDur, G.alongDur);
+    for (const a of this.headAnchors) if (t - ad[a] >= headEnd) hd[a] = 1;
   }
 
   setGrid(w, h) {
@@ -163,7 +194,6 @@ export class Renderer {
     const { N, ma, mb, mt, obj, aoF, aoB, spec: specMat, n } = c;
     let P = c.P, V = null;
     if (o.grow != null) { this.grow(o.grow); P = this.Pg; V = this.Vg; }
-    else if (this.Pg) { this.Pg = null; this.Vg = null; }
     const aoBuild = c.ao, pal = o.palette;
     const R = viewMatrix(o.angle, o.tilt);
     const [r00, r01, r02, r10, r11, r12, r20, r21, r22] = R;

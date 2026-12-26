@@ -207,11 +207,12 @@ function swapIn(entry, inPlace = false) {
     palMix = new Float32Array(palCur.length);
     palT0 = -1e9;
     // a new bouquet blooms in; with reduced motion it just fades in quickly
-    if (reduced) { growT0 = null; fade = 0; } else { growT0 = performance.now(); fade = 1; }
+    if (reduced) { growT0 = null; fade = 0; } else { growT0 = performance.now(); fade = 1; rend.startBloom(angle, tilt()); }
     fadeTarget = 1;
     updateTarget(true);
     loadingEl.classList.add('gone');
-    toast(`~ ${entry.design.theme.name} ~`);
+    // the theme name stays up until the bloom is done, so its fade-out doesn't land on the last flowers
+    toast(`~ ${entry.design.theme.name} ~`, reduced ? 1800 : GROW.total * 1000 + 600);
     if (!hint.scheduled) { hint.scheduled = true; setTimeout(maybeShowHint, reduced ? 700 : GROW.total * 1000 + 300); }   // once it's in
   } else {
     updateTarget(false);
@@ -878,7 +879,8 @@ window.bouquet = {
     buildMs: current?.ms, theme: current?.design.theme.name, seed: current?.seed, ready: !!current && fade >= 1,
   }),
   setAngle: (a) => { angle = a; dirty = true; },
-  freezeGrow: (t) => { growFixed = t; dirty = true; },   // testing: hold the bloom at t seconds (null to release)
+  // testing: hold the bloom at t seconds, as if it started at the current pose (null to release)
+  freezeGrow: (t) => { if (t !== null) rend.startBloom(angle, tilt()); growFixed = t; dirty = true; },
   // mean character (ramp index 1-9) and mean colour over the covered cells of the last frame
   brightness: () => {
     let n = 0, g = 0, c = 0;
