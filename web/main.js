@@ -202,6 +202,7 @@ function swapIn(entry, inPlace = false) {
     updateTarget(true);
     loadingEl.classList.add('gone');
     toast(`~ ${entry.design.theme.name} ~`);
+    if (!hint.scheduled) { hint.scheduled = true; setTimeout(maybeShowHint, 700); }   // once it has faded in
   } else {
     updateTarget(false);
   }
@@ -427,6 +428,7 @@ function applyResize() {
   frameStats.covered.length = 0;
   syncTiltSlider();
   if (!current) return;
+  placeHint();
   if (aspectChanged || wasPortrait !== portrait()) current.geo = geometryFor(current.cloud);
   updateTarget(true);
   checkDensity();
@@ -566,6 +568,59 @@ function syncTiltSlider() {
 for (const id of ['fog', 'shadows', 'highlights']) {
   $(id).addEventListener('change', (e) => { state[id] = e.target.checked; dirty = true; });
 }
+
+// --------------------------------------------------------------------------
+// first-visit hint: "drag to spin", once, just above the bar
+// --------------------------------------------------------------------------
+// It's a DOM element over the canvas, so screenshots (canvas pixels) and video exports
+// (drawn offscreen) never contain it. ?hint in the URL shows it again for testing.
+
+const HINT_KEY = 'ascii-bouquet.hint-seen';
+const HINT_MS = 4000;
+const hint = { el: $('hint'), text: $('hint-text'), timers: [], scheduled: false, done: false };
+
+// without storage (private mode, blocked site data) it shows once per page load instead
+function hintSeen() { try { return localStorage.getItem(HINT_KEY) === '1'; } catch { return false; } }
+function markHintSeen() { try { localStorage.setItem(HINT_KEY, '1'); } catch { /* once per page load */ } }
+
+// sit right on top of the bar: the bouquet is fitted to end at least a row of cells above it
+function placeHint() {
+  if (!hint.el.hidden) hint.el.style.bottom = `${Math.max(0, window.innerHeight - bar.getBoundingClientRect().top)}px`;
+}
+
+function maybeShowHint() {
+  if (hint.done) return;
+  if (document.hidden) {   // wait until someone is looking
+    document.addEventListener('visibilitychange', () => setTimeout(maybeShowHint, 400), { once: true });
+    return;
+  }
+  hint.done = true;
+  if (!params.has('hint') && hintSeen()) return;
+  markHintSeen();
+  const mouse = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+  hint.text.textContent = mouse ? 'drag to spin · space to pause' : 'drag to spin';
+  hint.el.hidden = false;
+  placeHint();
+  requestAnimationFrame(() => requestAnimationFrame(() => hint.el.classList.add('show')));
+  hint.timers.push(setTimeout(() => hideHint(false), 700 + HINT_MS));
+}
+
+function hideHint(quick = true) {
+  hint.timers.forEach(clearTimeout);
+  hint.timers = [];
+  if (hint.el.hidden) return;
+  hint.el.classList.toggle('quick', quick);
+  hint.el.classList.remove('show');
+  hint.timers.push(setTimeout(() => { hint.el.hidden = true; hint.el.classList.remove('quick'); }, quick ? 200 : 800));
+}
+
+// a drag hides it, and a drag before it appears means it isn't needed at all
+canvas.addEventListener('pointerdown', () => {
+  if (!hint.el.hidden) hideHint();
+  else if (!hint.done) { hint.done = true; markHintSeen(); }
+});
+window.addEventListener('pointerdown', (e) => { if (e.target.closest && e.target.closest('button')) hideHint(); }, true);
+window.addEventListener('keydown', () => hideHint(), true);
 
 // --------------------------------------------------------------------------
 // share and export: screenshot, video, link, fullscreen

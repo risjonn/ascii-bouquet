@@ -67,6 +67,48 @@ button { font: inherit; color: inherit; }
 }
 .toast.show { opacity: 1; }
 
+/* first-visit hint: sits on top of the bar (its bottom is set from JS), below the bouquet */
+.hint {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(76px + var(--safe-b));
+  margin: 0;
+  height: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font-size: 11px;
+  line-height: 14px;
+  letter-spacing: 0.06em;
+  color: var(--ink-dim);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.7s ease;
+  z-index: 9;
+}
+.hint[hidden] { display: none; }
+.hint.show { opacity: 1; }
+.hint.quick { transition-duration: 0.15s; }
+.hint svg {
+  width: 18px;
+  height: 9px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  animation: hint-sway 1.8s ease-in-out infinite;
+}
+@keyframes hint-sway {
+  0%, 100% { transform: translateX(-3px); }
+  50% { transform: translateX(3px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hint svg { animation: none; }
+}
+
 .debug {
   position: fixed;
   top: calc(var(--safe-t) + 6px);
