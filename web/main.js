@@ -60,6 +60,8 @@ const speed = () => state.speedUser ?? (reduced ? REDUCED_SPEED : 1);
 let fade = 0, fadeTarget = 1;
 let growT0 = null, growFixed = null;   // bloom-in clock for a new bouquet (growFixed: frozen time, for testing)
 const view = { K: 1, cx: 0, cy: 0 }, target = { K: 1, cx: 0, cy: 0 };
+const VIEW_EASE = 0.22;           // how quickly the view follows its target (time constant, s)
+let viewEase = VIEW_EASE;
 
 // colours, blending smoothly when the theme changes
 let palPrev = null, palCur = null, palMix = null, palT0 = -1e9;
@@ -111,10 +113,11 @@ function geometryFor(cloud) {
 }
 
 // fit to the region: in portrait that's the screen width, in landscape the height
-function updateTarget(snap = false) {
+function updateTarget(snap = false, ease = VIEW_EASE) {
   if (!current || !grid) return;
   const f = layoutFit(current.geo, fitRegion(), state.zoom);
   Object.assign(target, f);
+  viewEase = ease;
   if (snap) Object.assign(view, target);
   dirty = true;
   scheduleStars();   // the bouquet moved or resized: keep the stars clear of it
@@ -124,7 +127,7 @@ function updateTarget(snap = false) {
 // starfield (stars.js): in the painter's background, outside the bouquet's sweep and the bar
 // --------------------------------------------------------------------------
 
-let starPool = null, starPoolSeed = null, starTimer = 0, starT = 0;
+let starPool = null, starPoolSeed = null, starMask = null, starMaskKey = '', starTimer = 0, starT = 0;
 const starLevelNow = (s) => starLevel(s, performance.now() / 1000, !reduced);
 
 function layoutStars() {
@@ -132,7 +135,14 @@ function layoutStars() {
   if (!current || !grid) return;
   if (!state.stars) { painter.setStars([], starLevelNow); dirty = true; return; }
   if (starPoolSeed !== current.seed) { starPool = makeStars(current.seed); starPoolSeed = current.seed; }
-  const g = grid, mask = sweptMask(current.cloud, g.cols, g.rows, g.aspect, target, tilt());
+  // The sky is laid out around the bouquet at 100% zoom and kept until something else changes
+  // (not when a zoom rebuilds the cloud either), so zooming never moves a star.
+  const g = grid, region = fitRegion(), key = JSON.stringify([current.seed, g.cols, g.rows, g.aspect, region, tilt()]);
+  if (key !== starMaskKey) {
+    starMask = sweptMask(current.cloud, g.cols, g.rows, g.aspect, layoutFit(current.geo, region), tilt());
+    starMaskKey = key;
+  }
+  const mask = starMask;
   const limit = (bar.getBoundingClientRect().top - 20) * g.dpr;   // clear of the bar and the hint just above it
   painter.setStars(placeStars(starPool, g.cols, g.rows, (x, y) => mask[y * g.cols + x] === 1 || g.offY + (y + 1) * g.ch > limit), starLevelNow);
   dirty = true;
@@ -255,8 +265,11 @@ let densityTimer = 0;
 function checkDensity() {
   clearTimeout(densityTimer);
   densityTimer = setTimeout(() => {
-    if (!current || lastReq || frameStats.covered.length < 5) return;
-    const per = current.cloud.n / median(frameStats.covered);
+    if (!current) return;
+    if (lastReq || pending || drag || growT0 !== null) { checkDensity(); return; }   // look again once things settle
+    const covered = median(frameStats.covered.slice(-5));   // the latest frames: older ones are from before the change
+    if (!covered) return;
+    const per = current.cloud.n / covered;
     if ((per < DENSITY.target * 0.7 && current.cloud.n < DENSITY.max * 0.9) || per > DENSITY.target * 2) {
       gov.log(`density ${per.toFixed(0)}/cell after view change: rebuilding`);
       requestBuild('density', current.seed);
@@ -387,7 +400,7 @@ function step(dt, now) {
   }
   if (pending && fade <= 0) swapIn(pending);
   // ease the view toward its target (resizes, zoom, tilt refits, panel)
-  const k = reduced ? 1 : 1 - Math.exp(-dt / 0.22);   // refits (resize, zoom, panel) snap with reduced motion
+  const k = reduced ? 1 : 1 - Math.exp(-dt / viewEase);   // refits (resize, zoom, panel) snap with reduced motion
   let moving = false;
   for (const key of ['K', 'cx', 'cy']) {
     const d = target[key] - view[key];
@@ -445,7 +458,7 @@ function drawDebug() {
   const c = current.cloud, b = c.budget, fs = frameStats, cov = median(fs.covered);
   debugEl.textContent = [
     `${fs.fps.toFixed(1)} fps (target ${gov.fps})   render ${median(fs.render).toFixed(1)} + paint ${median(fs.paint).toFixed(1)} ms`,
-    `${c.n.toLocaleString()} pts   ${cov.toLocaleString()} cells   ${(c.n / Math.max(1, cov)).toFixed(0)} pts/cell`,
+    `${c.n.toLocaleString()} pts   ${cov.toLocaleString()} cells   ${(c.n / Math.max(1, cov)).toFixed(0)} pts/cell   zoom ${Math.round(state.zoom * 100)}%`,
     `budget ${b.points.toLocaleString()}: ${REASONS[b.reason](b)}`,
     `grid ${grid.cols}×${grid.rows}   cell ${grid.cw}×${grid.ch}px = ${(grid.cw / grid.dpr).toFixed(1)} css px   dpr ${grid.dpr} (device ${grid.dprDevice})`,
     `font weight ${painter.weight}, ink ${painter.ink.toFixed(3)}   tilt ${tilt()}°   built ${current.ms} ms`,
@@ -485,36 +498,123 @@ function applyResize() {
 new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(applyResize, grid ? 120 : 0); }).observe(canvas);
 
 // --------------------------------------------------------------------------
-// input: drag to turn, keyboard, buttons, settings
+// input: drag to turn, pinch to zoom, keyboard, buttons, settings
 // --------------------------------------------------------------------------
 
+// One finger (or the mouse) turns the bouquet, two pinch to zoom. `drag` is the gesture going on;
+// whenever a finger lands or lifts it starts afresh from where the fingers are now, so going
+// from one finger to two or back never jumps.
+const fingers = new Map();        // pointers down on the canvas, oldest first: id -> { x, y }
+const TAP = { ms: 250, move: 10, gapMs: 320, gapDist: 40 };
+let tap = null, lastTap = null;   // a press that may still be a tap; the previous tap
+
+// distance between two fingers; the floor stops tiny distances from making the zoom twitchy
+const spread = (a, b) => Math.max(24, Math.hypot(a.x - b.x, a.y - b.y));
+
+function regrip(t) {
+  const [a, b] = fingers.values();
+  if (!a) drag = null;
+  else drag = { a, b, x: a.x, y: a.y, t, w: 0, dist: b ? spread(a, b) : 0, t0: t, afterPinch: !!drag?.b };
+  canvas.classList.toggle('dragging', !!drag);
+}
+
 canvas.addEventListener('pointerdown', (e) => {
-  if (drag || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  if (e.pointerType === 'mouse' && (e.button !== 0 || fingers.size)) return;
   canvas.setPointerCapture(e.pointerId);
-  drag = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp, w: 0 };
-  canvas.classList.add('dragging');
+  fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  tap = fingers.size === 1 ? { x: e.clientX, y: e.clientY, t: e.timeStamp } : null;
+  if (!tap) lastTap = null;
+  regrip(e.timeStamp);
 });
 canvas.addEventListener('pointermove', (e) => {
-  if (!drag || e.pointerId !== drag.id) return;
-  const dx = e.clientX - drag.x, dy = e.clientY - drag.y, dt = Math.max(8, e.timeStamp - drag.t) / 1000;
+  const f = fingers.get(e.pointerId);
+  if (!f) return;
+  f.x = e.clientX; f.y = e.clientY;
+  if (tap && Math.hypot(f.x - tap.x, f.y - tap.y) > TAP.move) tap = null;
+  if (drag.b) {
+    if (pageZoomed()) return;
+    // step by step rather than from the start, so turning back at a limit responds at once
+    const d = spread(drag.a, drag.b);
+    if (d !== drag.dist) setZoom(state.zoom * (d / drag.dist), ZOOM_EASE.pinch);
+    drag.dist = d;
+    return;
+  }
+  const dx = f.x - drag.x, dy = f.y - drag.y, dt = Math.max(8, e.timeStamp - drag.t) / 1000;
   const k = 2.6 / Math.min(grid.cssW, grid.cssH, 700);    // radians per CSS pixel
   angle += dx * k;
   tiltOff = clamp(tiltOff + dy * 0.18, -10 - tilt(), 60 - tilt());
   drag.w = drag.w * 0.5 + ((dx * k) / dt) * 0.5;          // smoothed fling speed
-  drag.x = e.clientX; drag.y = e.clientY; drag.t = e.timeStamp;
+  drag.x = f.x; drag.y = f.y; drag.t = e.timeStamp;
   dirty = true;
 });
 function endDrag(e) {
-  if (!drag || e.pointerId !== drag.id) return;
-  // a flick keeps it turning and it eases back into the spin; with reduced motion it just stops
-  // being dragged and carries on at the normal (slow) speed from where it was let go
-  if (!reduced) spinVel = e.timeStamp - drag.t > 90 ? 0 : clamp(drag.w, -9, 9);
-  drag = null;
-  canvas.classList.remove('dragging');
+  if (!fingers.delete(e.pointerId)) return;
+  if (!fingers.size && !reduced) {
+    // a flick keeps it turning and it eases back into the spin; with reduced motion it just stops
+    // being dragged and carries on at the normal (slow) speed from where it was let go. The last
+    // finger to leave a pinch often slips a little: that isn't a flick.
+    const slip = drag.b || (drag.afterPinch && e.timeStamp - drag.t0 < 150);
+    spinVel = slip || e.timeStamp - drag.t > 90 ? 0 : clamp(drag.w, -9, 9);
+  }
+  regrip(e.timeStamp);
+  const tapped = tap && e.type === 'pointerup' && e.timeStamp - tap.t < TAP.ms ? tap : null;
+  tap = null;
+  if (tapped && lastTap && tapped.t - lastTap.t < TAP.gapMs && Math.hypot(tapped.x - lastTap.x, tapped.y - lastTap.y) < TAP.gapDist) {
+    lastTap = null;
+    setZoom(1, ZOOM_EASE.reset);
+  } else lastTap = tapped && { x: tapped.x, y: tapped.y, t: e.timeStamp };
 }
 canvas.addEventListener('pointerup', endDrag);
 canvas.addEventListener('pointercancel', endDrag);
 canvas.addEventListener('lostpointercapture', endDrag);
+
+// --- zoom: pinch, double-tap, wheel and trackpad, all through setZoom ------
+
+const zoomInput = $('zoom'), ZOOM_MIN = +zoomInput.min, ZOOM_MAX = +zoomInput.max;
+// how quickly the view follows (time constant, s); with reduced motion it always snaps
+const ZOOM_EASE = { pinch: 0.04, wheel: 0.08, reset: 0.12 };
+
+function setZoom(z, ease) {
+  state.zoom = clamp(z, ZOOM_MIN, ZOOM_MAX);
+  zoomInput.value = state.zoom;
+  syncZoom();
+  updateTarget(false, ease);
+  checkDensity();
+}
+
+// The page itself can be zoomed by pinching the panel or the bar. While it is, pinches on the
+// canvas go to the browser, or there'd be no way back out once the canvas fills the screen.
+const pageZoomed = () => (window.visualViewport?.scale ?? 1) > 1.01;
+window.visualViewport?.addEventListener('resize', () => { canvas.style.touchAction = pageZoomed() ? 'pinch-zoom' : ''; });
+
+// a trackpad pinch arrives as ctrl+wheel with small deltas; a mouse wheel sends about 100 a notch.
+// A pinch that starts by zooming the page back out stays with the page until it ends.
+let pinchT = -1e9, pinchPage = false;
+canvas.addEventListener('wheel', (e) => {
+  if (e.ctrlKey) {
+    if (e.timeStamp - pinchT > 250) pinchPage = pageZoomed();
+    pinchT = e.timeStamp;
+    if (pinchPage) return;
+  }
+  e.preventDefault();
+  const px = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1);
+  if (!px) return;
+  const step = e.ctrlKey ? clamp(px, -20, 20) * 0.01 : clamp(px, -200, 200) * 0.0008;
+  setZoom(state.zoom * Math.exp(-step), e.ctrlKey ? ZOOM_EASE.pinch : ZOOM_EASE.wheel);
+}, { passive: false });
+
+// Safari's own gesture events: cancelling them stops iOS zooming the page. On a Mac they are
+// how a trackpad pinch arrives; on iOS the fingers above have already done the zooming.
+let gestureScale = 1, gesturePage = false;
+for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
+  canvas.addEventListener(type, (e) => {
+    if (type === 'gesturestart') gesturePage = pageZoomed();
+    if (gesturePage) return;
+    e.preventDefault();
+    if (type === 'gesturechange' && !fingers.size && navigator.maxTouchPoints === 0) setZoom(state.zoom * (e.scale / gestureScale), ZOOM_EASE.pinch);
+    gestureScale = e.scale || 1;
+  }, { passive: false });
+}
 
 window.addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -616,7 +716,7 @@ const syncTilt = bindSlider('tilt', (v) => `${v}°`, (v) => {
   state.tiltUser = v;
   if (current) { current.geo = geometryFor(current.cloud); updateTarget(); }
 });
-bindSlider('zoom', (v) => `${Math.round(v * 100)}%`, (v) => { state.zoom = v; updateTarget(); });
+const syncZoom = bindSlider('zoom', (v) => `${Math.round(v * 100)}%`, (v) => { state.zoom = v; updateTarget(); });
 
 // until the tilt slider is moved, it follows the orientation (more tilt in portrait)
 function syncTiltSlider() {
@@ -898,7 +998,7 @@ start();
 window.bouquet = {
   state,
   stats: () => ({
-    stars: painter.stars.length, reducedMotion: reduced, speed: speed(), speedUser: state.speedUser, spinVel, tiltOff, angle, growing: growT0 !== null,
+    stars: painter.stars.length, reducedMotion: reduced, speed: speed(), speedUser: state.speedUser, spinVel, tiltOff, angle, zoom: state.zoom, view: { ...view }, growing: growT0 !== null,
     fps: frameStats.fps, targetFps: gov.fps, renderMs: median(frameStats.render), paintMs: median(frameStats.paint),
     points: current?.cloud.n ?? 0, covered: median(frameStats.covered), budget: current?.cloud.budget,
     grid: grid && { cols: grid.cols, rows: grid.rows, cw: grid.cw, ch: grid.ch, cellCss: grid.cw / grid.dpr, dpr: grid.dpr },

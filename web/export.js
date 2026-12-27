@@ -73,10 +73,10 @@ function setup(job, canvas) {
   const geo = fitGeometry(job.cloud.P, job.cloud.n, job.tilt, v.aspect, Math.max(1, Math.floor(job.cloud.n / 6000)));
   const fit = layoutFit(geo, v.region, job.zoom);
   // the same starfield as on screen (same seed), with every twinkle repeating a whole number
-  // of times per turn so the loop stays seamless
+  // of times per turn so the loop stays seamless; laid out for 100% zoom, as on screen
   const loop = job.seconds;
   if (job.starPool) {
-    const mask = sweptMask(job.cloud, v.cols, v.rows, v.aspect, fit, job.tilt);
+    const mask = sweptMask(job.cloud, v.cols, v.rows, v.aspect, layoutFit(geo, v.region), job.tilt);
     painter.setStars(placeStars(job.starPool, v.cols, v.rows, (x, y) => mask[y * v.cols + x] === 1), (s) => starLevel(s, 0, true, loop));
   }
   const draw = (i, n) => {
