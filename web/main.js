@@ -11,8 +11,16 @@ const TAU = Math.PI * 2;
 const TILT_LANDSCAPE = 20;        // bouquet.py's tilt
 const TILT_PORTRAIT = 28;         // a little more in portrait: looking down into the dome reads rounder and taller
 const REDUCED_SPEED = 0.35;       // with "reduce motion" on, the spin starts at about a third of normal speed
-const CELLS_ACROSS = 72;          // columns across the short side of the screen...
-const CELL_CSS = [5.5, 9];        // ...with each character between these many CSS px wide
+// How fine the characters are: columns across the short side of the screen, each character
+// between these many CSS px wide and at least `min` device px (fewer turn to mush). The points
+// per character are the same at every level, so `points` is only a safety limit.
+const LEVELS = {
+  standard: { across: 72, css: [5.5, 9], min: 4, points: DENSITY.max },
+  high: { across: 120, css: [3.2, 6.5], min: 6, points: 500000 },
+  max: { across: 165, css: [2.3, 5], min: 6, points: 900000 },
+};
+const LEVEL_NAMES = Object.keys(LEVELS), DETAIL_KEY = 'ascii-bouquet.detail';
+const TRYOUT_MS = 28;             // a frame may take this long for "high" to be the default (24 fps has 42 ms)
 const DPR_CAP = { phone: 3, other: 2 };   // phones draw at their full 3x; bigger screens cap at 2x
 
 // adaptive quality: judged on medians over a window, never right after start, resizes,
@@ -42,6 +50,7 @@ const state = {
   mix: params.has('seed') ? clamp(parseInt(params.get('v'), 10) || 1, 1, MIX) : MIX,
   seed: params.has('seed') ? parseInt(params.get('seed'), 10) >>> 0 : randomSeed(),
   recipe: null,           // the bouquet someone made (gift.js), or null for a random one from the seed
+  level: 'high', levelWhy: 'the default', levelUser: null,   // detail: what's wanted now, why, and what was chosen in More
   paused: false, speedUser: null, tiltUser: null, zoom: 1, fog: true, shadows: true, highlights: true, stars: true,
 };
 // a shared link: ?seed=…&theme=…&r=… (r: how many times the colours were changed, so the
@@ -49,6 +58,7 @@ const state = {
 let firstTheme = params.get('theme');
 let firstRecolor = Math.max(0, parseInt(params.get('r'), 10) || 0);
 let debug = params.has('debug');
+try { const saved = localStorage.getItem(DETAIL_KEY); if (LEVELS[saved]) Object.assign(state, { level: saved, levelUser: saved, levelWhy: 'chosen' }); } catch { /* not remembered */ }
 // a gift link: …#g<code>
 const GIFT_HASH = /^#g/;
 let pageHash = location.hash, gifted = false, brokenLink = false;
@@ -91,7 +101,11 @@ const tilt = () => state.tiltUser ?? (portrait() ? TILT_PORTRAIT : TILT_LANDSCAP
 // grid and fitting
 // --------------------------------------------------------------------------
 
-function measureGrid() {
+// While the maker is open the bouquet has less room, so its characters shrink with it: about as
+// many go across it as on the full screen.
+let makerScale = 1;
+
+function measureGrid(level = state.level, scale = makerScale) {
   const r = canvas.getBoundingClientRect();
   const cssW = Math.max(1, r.width), cssH = Math.max(1, r.height);
   const phone = window.matchMedia('(pointer: coarse)').matches && Math.min(cssW, cssH) < 600;
@@ -100,11 +114,43 @@ function measureGrid() {
   // Cell size comes from the short side in CSS px, so it doesn't change when a phone
   // browser's toolbars slide in and out: ~70 columns on a phone, up to 9px cells on big screens.
   const cols0 = +params.get('cols');
-  const cellCss = clamp(Math.min(cssW, cssH) / CELLS_ACROSS, CELL_CSS[0], CELL_CSS[1]);
-  const cw = cols0 > 10 ? Math.max(4, Math.floor(W / cols0)) : Math.max(4, Math.round(cellCss * dpr));
+  const L = LEVELS[level], cellCss = clamp(Math.min(cssW, cssH) / L.across, L.css[0], L.css[1]);
+  const cw = cols0 > 10 ? Math.max(4, Math.floor(W / cols0)) : Math.max(L.min, Math.round(cellCss * dpr * scale));
   const ch = Math.round(cw * ASPECT);
   const cols = Math.floor(W / cw), rows = Math.floor(H / ch);
-  return { W, H, cw, ch, cols, rows, offX: (W - cols * cw) >> 1, offY: (H - rows * ch) >> 1, aspect: ch / cw, dpr, dprDevice, cssW, cssH };
+  const g = { W, H, cw, ch, cols, rows, offX: (W - cols * cw) >> 1, offY: (H - rows * ch) >> 1, aspect: ch / cw, dpr, dprDevice, cssW, cssH, level };
+  // the stars stay on the standard grid
+  g.star = level === 'standard' && scale === 1 ? g : measureGrid('standard', 1);
+  return g;
+}
+
+// Change to a finer or coarser grid without moving the bouquet; the old picture fades out on top.
+const ghost = $('ghost');
+let ghostTimer = 0;
+function regrid(g, crossfade) {
+  const old = grid;
+  if (crossfade) {
+    ghost.width = canvas.width; ghost.height = canvas.height;
+    ghost.getContext('2d').drawImage(canvas, 0, 0);
+    ghost.classList.add('on');
+  }
+  for (const v of [view, target]) {
+    v.K *= old.cw / g.cw;
+    v.cx = (v.cx * old.cw + old.offX - g.offX) / g.cw;
+    v.cy = (v.cy * old.ch + old.offY - g.offY) / g.ch;
+  }
+  useGrid(g);
+  if (current) current.geo = geometryFor(current.cloud);
+  if (!crossfade) return;
+  requestAnimationFrame(() => requestAnimationFrame(() => ghost.classList.remove('on')));
+  clearTimeout(ghostTimer);
+  ghostTimer = setTimeout(() => { ghost.width = ghost.height = 0; }, 600);
+}
+function useGrid(g) {
+  grid = g;
+  painter.configure(g);
+  rend.setGrid(g.cols, g.rows);
+  frameStats.covered.length = 0;
 }
 
 const wide = () => window.matchMedia('(min-width: 900px)').matches;
@@ -113,27 +159,29 @@ const isOpen = (el) => el.classList.contains('open');
 
 // the part of the grid the bouquet should fit in: below the notch, above the bar (and a gift's
 // message, or the maker's sheet), and on wide screens left of the open side panel
-function fitRegion() {
-  const g = grid, cs = getComputedStyle(bar);
+function fitRegion(g = grid, withMaker = isOpen(makerEl)) {
+  const cs = getComputedStyle(bar);
   const safeL = Math.max(0, parseFloat(cs.paddingLeft) - 10), safeR = Math.max(0, parseFloat(cs.paddingRight) - 10);
   const safeT = Math.max(0, parseFloat(getComputedStyle(toastEl).top) - 16);
   let floor = bar.getBoundingClientRect().top - 4, side = 0;
   if (wide() && isOpen(panel)) side = panel.getBoundingClientRect().width;
-  if (isOpen(makerEl)) {   // its resting size, as it may still be sliding in
+  let air = 10;
+  if (withMaker) {
     if (wide() || sideways()) side = makerEl.offsetWidth;
-    else floor = Math.min(floor, window.innerHeight - makerEl.offsetHeight - 6);
+    else { floor = Math.min(floor, window.innerHeight - makerHeight() - 14); air = 14; }
   }
   if (gifted) {
     if (sideways()) side = giftEl.offsetWidth;
     else floor = giftEl.getBoundingClientRect().top - 12;
   }
-  const top = (safeT + 10) * g.dpr, bottom = floor * g.dpr;
+  const top = (safeT + air) * g.dpr, bottom = floor * g.dpr;
   const y0 = (top - g.offY) / g.ch, x0 = (safeL * g.dpr - g.offX) / g.cw;
   const w = g.cols - x0 - ((side && !wide() ? side : safeR + side) * g.dpr) / g.cw;
   // portrait is width-limited: small side margin, and let the outermost petal and leaf tips
   // go past the edges at the widest angle so the bouquet fills more of the height
-  const p = portrait();
-  return { x0, y0, w, h: Math.max(8, (bottom - g.offY) / g.ch - y0), margin: p ? 0.3 : 1.5, trim: p };
+  const p = portrait(), h = Math.max(8, (bottom - g.offY) / g.ch - y0);
+  if (withMaker && p) return { x0, y0, w, h, margin: (6 * g.dpr) / g.cw, trim: true };   // with a little air
+  return { x0, y0, w, h, margin: p ? 0.3 : 1.5, trim: p };
 }
 
 function geometryFor(cloud) {
@@ -163,11 +211,12 @@ function layoutStars() {
   if (!current || !grid) return;
   if (!state.stars && !gifted) { painter.setStars([], starLevelNow); dirty = true; return; }
   if (starPoolSeed !== current.seed) { starPool = makeStars(current.seed); starPoolSeed = current.seed; }
+  // the stars have their own grid (the same at every level of detail)
   // The sky is laid out around the bouquet at 100% zoom and kept until something else changes
   // (not when a zoom rebuilds the cloud either), so zooming never moves a star.
-  const g = grid, region = fitRegion(), key = JSON.stringify([current.seed, current.recipe?.counts, g.cols, g.rows, g.aspect, region, tilt()]);
+  const g = grid.star, region = fitRegion(g), key = JSON.stringify([current.seed, current.recipe?.counts, g.cols, g.rows, g.aspect, region, tilt()]);
   if (key !== starMaskKey) {
-    starMask = sweptMask(current.cloud, g.cols, g.rows, g.aspect, layoutFit(current.geo, region), tilt());
+    starMask = sweptMask(current.cloud, g.cols, g.rows, g.aspect, layoutFit(starGeo(), region), tilt());
     starMaskKey = key;
   }
   const mask = starMask;
@@ -180,6 +229,7 @@ function layoutStars() {
   painter.setStars(state.stars ? placeStars(starPool, g.cols, g.rows, (x, y) => blocked.some((f) => f(x, y))) : [], starLevelNow);
   dirty = true;
 }
+const starGeo = (k = grid.aspect / grid.star.aspect) => ({ ...current.geo, y0: current.geo.y0 * k, y1: current.geo.y1 * k });
 function scheduleStars() { clearTimeout(starTimer); starTimer = setTimeout(layoutStars, 200); }
 
 // --------------------------------------------------------------------------
@@ -229,11 +279,12 @@ function send(req) {
 function requestBuild(kind, seed = state.recipe?.seed ?? state.seed) {
   if (kind === 'edit' && (!current || lastReq?.kind === 'new')) kind = 'new';   // it hasn't bloomed yet
   clearTimeout(editTimer);
+  const g = measureGrid();   // the grid it will be shown on
   const id = ++reqId, recipe = kind === 'density' ? current.recipe : state.recipe && { ...state.recipe, counts: { ...state.recipe.counts } };
   lastReq = {
     id, kind, seed, recipe, t0: performance.now(),
     themeName: kind === 'new' ? firstTheme : null, recolor: kind === 'new' ? firstRecolor : 0,
-    msg: { id, seed, recipe, mix: kind === 'density' ? current.mix : state.mix, view: { cols: grid.cols, rows: grid.rows, aspect: grid.aspect, region: fitRegion(), tilt: tilt(), zoom: state.zoom } },
+    msg: { id, seed, recipe, mix: kind === 'density' ? current.mix : state.mix, view: { cols: g.cols, rows: g.rows, aspect: g.aspect, region: fitRegion(g), tilt: tilt(), zoom: state.zoom, maxPoints: LEVELS[g.level].points } },
   };
   send(lastReq);
   clearTimeout(growingTimer);
@@ -259,8 +310,9 @@ function onBuilt(id, cloud) {
     design.recolor(recolorRng(req.seed, req.recolor), linkTheme);
     recolor = req.recolor;
   } else design = new Design(req.seed, req.themeName, req.msg.mix);
+  const entry = { cloud, design, recolor, seed: req.seed, recipe, mix: req.msg.mix, geo: null, ms, edit: req.kind === 'edit' };
+  if (!current && tooSlow(entry)) { requestBuild('new'); return; }
   if (req.kind === 'new') { firstTheme = null; firstRecolor = 0; }
-  const entry = { cloud, design, recolor, seed: req.seed, recipe, mix: req.msg.mix, geo: geometryFor(cloud), ms, edit: req.kind === 'edit' };
   if (inPlace) swapIn(entry, true);
   else if (!current && gifted && document.hidden) {   // opened in the background: bloom when it's looked at
     document.addEventListener('visibilitychange', () => { if (!current) swapIn(entry); }, { once: true });
@@ -269,13 +321,55 @@ function onBuilt(id, cloud) {
   if (debug) console.log(`built ${req.kind}: ${cloud.n} points in ${ms} ms`, cloud.budget, cloud.stats);
 }
 
-function swapIn(entry, inPlace = false) {
+// The first bouquet gets a few trial frames, never shown, to see if this device keeps up with
+// "high" (unless a level was chosen in More). After that the governor keeps watching.
+function tooSlow(entry) {
+  if (state.level !== 'high' || state.levelUser || +params.get('cols')) return false;
+  useGrid(measureGrid());
   rend.setCloud(entry.cloud);
+  const fit = layoutFit(geometryFor(entry.cloud), fitRegion(), state.zoom), pal = entry.design.palette(entry.cloud.keys);
+  let best = Infinity;   // the fastest: the first few also wait for the code to be compiled
+  for (let i = 0, t0 = performance.now(); i < 3 || (i < 10 && best > TRYOUT_MS * 0.6 && performance.now() - t0 < 300); i++) {
+    const t = performance.now();
+    rend.frame({ angle: i * 0.6, tilt: tilt(), ...fit, aspect: grid.aspect, palette: pal, fog: state.fog, ao: state.shadows, spec: state.highlights, fade: 1 });
+    painter.paint(rend);
+    best = Math.min(best, performance.now() - t);
+  }
+  useGrid(grid);           // wipe the trial frames
+  const slow = best > TRYOUT_MS;
+  wantLevel(slow ? 'standard' : 'high', `the default: a trial frame took ${best.toFixed(0)} ms${slow ? ', too slow for high' : ''}`);
+  return slow;
+}
+
+function wantLevel(level, why) {
+  state.level = level;
+  state.levelWhy = why;
+  gov.log(`detail ${level}: ${why}`);
+  syncDetail();
+}
+
+// a new level needs its own points, so the grid changes when they arrive
+function setLevel(level, why) {
+  wantLevel(level, why);
+  if (grid) requestBuild(lastReq && lastReq.kind !== 'density' ? lastReq.kind : current ? 'density' : 'new');
+}
+
+function swapIn(entry, inPlace = false) {
+  const g = measureGrid(), finer = g.cw !== grid.cw;
+  if (finer) regrid(g, inPlace && fade > 0);
+  rend.setCloud(entry.cloud);
+  entry.geo = geometryFor(entry.cloud);
   current = entry;
   pending = null;
   gov.hold(inPlace || entry.edit || reduced ? GOV_HOLD.swap : GROW.total * 1000 + 500);   // don't judge frame times mid-bloom
   frameStats.covered.length = 0;
   if (!inPlace) {
+    // in the maker the character size depends on the bouquet's shape, which wasn't known until now
+    if (isOpen(makerEl)) {
+      scaleForMaker();
+      const fitted = measureGrid();
+      if (fitted.cw !== grid.cw) { regrid(fitted, false); checkDensity(); }
+    }
     palPrev = palCur = entry.design.palette(entry.cloud.keys);
     palMix = new Float32Array(palCur.length);
     palT0 = -1e9;
@@ -296,6 +390,7 @@ function swapIn(entry, inPlace = false) {
     if (!hint.scheduled && !gifted && !isOpen(makerEl)) { hint.scheduled = true; setTimeout(maybeShowHint, reduced ? 700 : GROW.total * 1000 + 300); }   // once it's in
   } else {
     updateTarget(false);
+    if (finer) { layoutStars(); draw(performance.now()); }   // right away, under the fading old picture
   }
   dirty = true;
 }
@@ -318,7 +413,7 @@ function checkDensity() {
     const covered = median(frameStats.covered.slice(-5));   // the latest frames: older ones are from before the change
     if (!covered) return;
     const per = current.cloud.n / covered;
-    if ((per < DENSITY.target * 0.7 && current.cloud.n < DENSITY.max * 0.9) || per > DENSITY.target * 2) {
+    if ((per < DENSITY.target * 0.85 && current.cloud.n < LEVELS[grid.level].points * 0.9) || per > DENSITY.target * 1.4) {
       gov.log(`density ${per.toFixed(0)}/cell after view change: rebuilding`);
       requestBuild('density', current.seed);
     }
@@ -411,8 +506,13 @@ const gov = {
       this.fps = 24;
       this.log(`30→24 fps (${why})`);
       this.hold(GOV_HOLD.change);
+    } else if (grid.level !== 'standard' && state.level === grid.level && !+params.get('cols') && !this.keepLevel) {
+      // then coarser characters, one level at a time: that's fewer points, but as many per character
+      this.fps = 30;
+      setLevel(LEVEL_NAMES[LEVEL_NAMES.indexOf(grid.level) - 1], `lowered from ${grid.level}, too slow at 24 fps (${why})`);
+      this.hold(GOV_HOLD.change);
     } else if (!this.slowNoted) {
-      this.log(`still slow at 24 fps; points are kept, not cut (${why})`);
+      this.log(`still slow at 24 fps; points per character are kept, not cut (${why})`);
       this.slowNoted = true;
     }
   },
@@ -482,7 +582,12 @@ function tick(now) {
   // a few stars twinkle (10 times a second is plenty for slow swells), even while paused
   if (state.stars && !reduced && now - starT >= 100) { starT = now; painter.twinkle(starLevelNow, rend); }
   if (!animating) { gov.samples.length = 0; return; }   // paused and still: draw nothing
+  const work = draw(now);
+  if (fade >= 1) gov.sample(work, gap, now);
+}
 
+// one frame of the bouquet; returns how long it took
+function draw(now) {
   let grow = growFixed;
   if (grow === null && growT0 !== null) {
     grow = (now - growT0) / 1000;
@@ -503,13 +608,13 @@ function tick(now) {
   for (const [arr, v] of [[fs.render, t1 - t0], [fs.paint, t2 - t1], [fs.covered, rend.covered]]) { arr.push(v); if (arr.length > 60) arr.shift(); }
   fs.fpsFrames++;
   if (now - fs.fpsT >= 1000) { fs.fps = (fs.fpsFrames * 1000) / (now - fs.fpsT); fs.fpsFrames = 0; fs.fpsT = now; }
-  if (fade >= 1) gov.sample(t2 - t0, gap, now);
   if (debug) drawDebug();
+  return t2 - t0;
 }
 
 const REASONS = {
   cells: (b) => `${b.covered.toLocaleString()} cells × ${DENSITY.target}/cell`,
-  max: () => `capped at the ${(DENSITY.max / 1000).toFixed(0)}k maximum`,
+  max: (b) => `capped at the ${(b.points / 1000).toFixed(0)}k maximum`,
   min: () => `raised to the ${(DENSITY.min / 1000).toFixed(0)}k minimum`,
 };
 
@@ -519,7 +624,8 @@ function drawDebug() {
     `${fs.fps.toFixed(1)} fps (target ${gov.fps})   render ${median(fs.render).toFixed(1)} + paint ${median(fs.paint).toFixed(1)} ms`,
     `${c.n.toLocaleString()} pts   ${cov.toLocaleString()} cells   ${(c.n / Math.max(1, cov)).toFixed(0)} pts/cell   zoom ${Math.round(state.zoom * 100)}%`,
     `budget ${b.points.toLocaleString()}: ${REASONS[b.reason](b)}`,
-    `grid ${grid.cols}×${grid.rows}   cell ${grid.cw}×${grid.ch}px = ${(grid.cw / grid.dpr).toFixed(1)} css px   dpr ${grid.dpr} (device ${grid.dprDevice})`,
+    `detail ${grid.level}: ${state.levelWhy}`,
+    `grid ${grid.cols}×${grid.rows}${makerScale < 1 ? ` (${Math.round(makerScale * 100)}% for the maker)` : ''}   cell ${grid.cw}×${grid.ch}px = ${(grid.cw / grid.dpr).toFixed(1)} css px   dpr ${grid.dpr} (device ${grid.dprDevice})`,
     `font weight ${painter.weight}, ink ${painter.ink.toFixed(3)}   tilt ${tilt()}°   built ${current.ms} ms`,
     `stars ${state.stars ? painter.stars.length : 'off'}   reduced motion ${reduced ? 'on: slow start, no fling, short transitions' : 'off'}   speed ${speed().toFixed(2)}×${state.speedUser === null ? ' (default)' : ' (set)'}`,
     ...(isOpen(makerEl) && window.visualViewport ? [`page ${Math.round(pageEnd.getBoundingClientRect().bottom)}, inner ${window.innerHeight}, visible ${Math.round(visualViewport.height)} from ${Math.round(visualViewport.offsetTop)}   keyboard ${keyboard ? keyboard.covered : 'closed'}`] : []),
@@ -538,15 +644,13 @@ document.addEventListener('visibilitychange', () => {
 
 let resizeTimer = 0;
 function applyResize() {
-  const g = measureGrid();
+  let g = measureGrid();
+  if (isOpen(makerEl) && current) { const old = grid; grid = g; scaleForMaker(); grid = old; g = measureGrid(); }
   gov.hold(GOV_HOLD.resize);
   if (grid && g.W === grid.W && g.H === grid.H && g.cw === grid.cw) { updateTarget(); return; }
   const wasPortrait = grid && portrait();
   const aspectChanged = !grid || g.aspect !== grid.aspect;
-  grid = g;
-  painter.configure(g);
-  rend.setGrid(g.cols, g.rows);
-  frameStats.covered.length = 0;
+  useGrid(g);
   syncTiltSlider();
   if (!current) return;
   placeHint();
@@ -762,7 +866,93 @@ function swipeToClose(grab, sheet, close) {
   grab.addEventListener('pointercancel', endSheet);
 }
 swipeToClose($('grab'), panel, () => closePanel());
-swipeToClose($('mk-grab'), makerEl, () => closeMaker());
+
+// --- the maker's sheet: full height, or short (tabs and buttons) for a bigger bouquet -----------
+
+const mkGrab = $('mk-grab'), mkPages = makerEl.querySelector('.pages');
+let pagesRest = null;             // the height its pages are moving to, while they move
+
+// the sheet's height once it has settled (or right now, while it's being dragged)
+const makerHeight = () => makerEl.offsetHeight + (pagesRest === null ? 0 : pagesRest - mkPages.offsetHeight);
+
+function setSheet(short, animate = true) {
+  const from = mkPages.offsetHeight;
+  mkPages.classList.remove('moving');
+  mkPages.style.height = '';
+  makerEl.classList.toggle('short', short);
+  const to = mkPages.offsetHeight;
+  mkGrab.setAttribute('aria-expanded', String(!short));
+  mkGrab.setAttribute('aria-label', short ? 'Show the choices' : 'Make the bouquet bigger');
+  if (animate && from !== to) {
+    pagesRest = to;
+    mkPages.style.height = `${from}px`;
+    mkPages.classList.add('moving');
+    void mkPages.offsetHeight;    // start from here
+    mkPages.style.height = `${to}px`;
+    const run = (setSheet.run = {});
+    setTimeout(() => { if (setSheet.run === run) { mkPages.classList.remove('moving'); mkPages.style.height = ''; pagesRest = null; } }, 280);
+  } else { setSheet.run = null; pagesRest = null; }
+  fitMaker();
+}
+
+// how much smaller the bouquet is above the sheet than on the full screen, and characters to match
+function scaleForMaker() {
+  const g = grid.star, geo = starGeo();
+  makerScale = isOpen(makerEl) ? clamp(layoutFit(geo, fitRegion(g)).K / layoutFit(geo, fitRegion(g, false)).K, 0.4, 1) : 1;
+}
+function fitMaker() {
+  if (!current || !grid) return;
+  scaleForMaker();
+  const g = measureGrid();
+  if (g.cw !== grid.cw && g.level === grid.level) {
+    regrid(g, fade > 0);
+    updateTarget();
+    layoutStars();
+    draw(performance.now());
+  } else updateTarget();
+  checkDensity();
+}
+
+let mkDrag = null;
+mkGrab.addEventListener('pointerdown', (e) => {
+  const short = makerEl.classList.contains('short'), now = mkPages.offsetHeight;
+  setSheet.run = null; pagesRest = null;
+  mkPages.classList.remove('moving');
+  makerEl.classList.remove('short');
+  mkPages.style.height = '';
+  mkDrag = { id: e.pointerId, y: e.clientY, dy: 0, short, from: now, full: mkPages.offsetHeight };
+  mkPages.style.height = `${now}px`;
+  mkPages.classList.add('dragged');
+  mkGrab.setPointerCapture(e.pointerId);
+  makerEl.classList.add('dragging');
+});
+mkGrab.addEventListener('pointermove', (e) => {
+  if (!mkDrag || e.pointerId !== mkDrag.id) return;
+  mkDrag.dy = e.clientY - mkDrag.y;
+  mkPages.style.height = `${clamp(mkDrag.from - mkDrag.dy, 0, mkDrag.full)}px`;
+  makerEl.style.transform = `translateY(${Math.max(0, mkDrag.dy - mkDrag.from)}px)`;   // past short: on its way out
+  updateTarget();
+});
+function endMakerDrag(e) {
+  if (!mkDrag || e.pointerId !== mkDrag.id) return;
+  const { dy, short, from } = mkDrag;
+  mkDrag = null;
+  mkGrab.moved = dy;
+  mkPages.classList.remove('dragged');
+  makerEl.classList.remove('dragging');
+  makerEl.style.transform = '';
+  if (dy - from > 50) { closeMaker(); return; }
+  setSheet(short ? dy > -40 : dy > 50);
+}
+mkGrab.addEventListener('pointerup', endMakerDrag);
+mkGrab.addEventListener('pointercancel', endMakerDrag);
+// a tap or Enter switches too; choosing a tab brings the sheet back up
+mkGrab.addEventListener('click', (e) => {
+  if (e.detail > 0) mkGrab.blur();
+  if (Math.abs(mkGrab.moved || 0) < 6) setSheet(!makerEl.classList.contains('short'));
+  mkGrab.moved = 0;
+});
+makerEl.querySelector('.tabs').addEventListener('click', () => { if (makerEl.classList.contains('short')) setSheet(false); });
 
 function bindSlider(id, fmt, apply) {
   const input = $(id), out = $(`out-${id}`);
@@ -802,6 +992,22 @@ function syncTiltSlider() {
 
 for (const id of ['fog', 'shadows', 'highlights']) {
   $(id).addEventListener('change', (e) => { state[id] = e.target.checked; dirty = true; });
+}
+// detail: the choice is remembered, and shows the level in use until one is chosen
+function syncDetail() {
+  $(`detail-${state.level}`).checked = true;
+  $('detail-note').textContent = state.levelUser && state.levelUser !== state.level ? `${state.levelUser} was too slow here` : '';
+}
+for (const name of LEVEL_NAMES) {
+  $(`detail-${name}`).addEventListener('change', () => {
+    gov.keepLevel = state.levelUser === name;   // asked for again after it was lowered: leave it
+    state.levelUser = name;
+    try { localStorage.setItem(DETAIL_KEY, name); } catch { /* this visit only */ }
+    gov.fps = 30;
+    gov.slowNoted = false;
+    gov.hold(GOV_HOLD.change);
+    setLevel(name, 'chosen');
+  });
 }
 $('stars').addEventListener('change', (e) => { state.stars = e.target.checked; layoutStars(); });
 
@@ -866,7 +1072,7 @@ function openMaker() {
   makerEl.focus({ preventScroll: true });
   maker.firstTab();
   gov.hold(GOV_HOLD.panel);
-  updateTarget();
+  setSheet(false, false);
   if (!draft) surprise();
   else {
     maker.show(draft);
@@ -883,8 +1089,7 @@ function closeMaker(returnFocus = false) {
   if (returnFocus || focused) btn.more.focus({ preventScroll: true });
   if (!returnFocus) btn.more.blur();
   gov.hold(GOV_HOLD.panel);
-  updateTarget();
-  checkDensity();   // the bouquet has more room now
+  fitMaker();       // the bouquet has more room now
 }
 
 // While the message is being typed, keep the sheet inside the part of the page that the on-screen
@@ -988,8 +1193,8 @@ function placeGift(mask) {
   giftEl.style.right = wide() && isOpen(panel) ? `${panel.offsetWidth}px` : '';
   giftText.style.transform = '';
   if (giftText.textContent && !sideways()) {
-    const row = Math.floor(mask.lastIndexOf(1) / grid.cols) + 1;
-    const up = giftText.getBoundingClientRect().top - (grid.offY + row * grid.ch) / grid.dpr - 22;
+    const g = grid.star, row = Math.floor(mask.lastIndexOf(1) / g.cols) + 1;
+    const up = giftText.getBoundingClientRect().top - (g.offY + row * g.ch) / g.dpr - 22;
     if (up > 0) giftText.style.transform = `translateY(${-Math.round(up)}px)`;
   }
   return [giftText, giftOwn].map((el) => el.getBoundingClientRect()).filter((r) => r.width);
@@ -1245,13 +1450,16 @@ async function exportVideo() {
 }
 
 // --- wallpaper -----------------------------------------------------------
-// A preview sheet: the picture is drawn when it opens and again when the size or the message
-// changes, so saving is one tap (phones only open the share sheet straight from a tap).
+// A preview sheet with its own view of the bouquet, starting from the live one. Every change shows
+// at once in a quick, coarser preview; once it settles, the real picture is drawn and takes its
+// place. What's saved is that picture's own file, so saving is one tap and never a surprise.
 
 const wall = {
-  el: $('wall'), frame: $('wall-frame'), img: $('wall-img'), wait: $('wall-wait'), text: $('wall-text'), bar: $('wall-bar'), fill: $('wall-fill'),
+  el: $('wall'), frame: $('wall-frame'), img: $('wall-img'), wait: $('wall-wait'), status: $('wall-text'), bar: $('wall-bar'), fill: $('wall-fill'),
   sizes: $('wall-sizes'), msgRow: $('wall-msg-row'), msg: $('wall-msg'), save: $('wall-save'),
+  quickEl: $('wall-quick'), reset: $('wall-reset'),
   lib: null, worker: null, subject: null, size: 'screen', built: null, file: null, url: '', run: 0, waitTimer: 0, savedTimer: 0,
+  view: null, start: null, quick: null, quickFrame: 0, text: null, shown: null, drag: null, settleTimer: 0, loading: null,
 };
 const isPhone = () => coarse() && Math.min(screen.width, screen.height) < 600;
 
@@ -1261,7 +1469,7 @@ function wallSubject() {
   return {
     seed: mine ? mine.seed : current.seed, mix: current.mix, recipe: mine || current.recipe,
     design: mine ? giftDesign(mine) : current.design,
-    angle, tilt: tilt() + tiltOff, message: mine ? cleanMessage(mine.message) : '',
+    message: mine ? cleanMessage(mine.message) : '',
     look: { fog: state.fog, ao: state.shadows, spec: state.highlights }, stars: state.stars,
   };
 }
@@ -1270,10 +1478,13 @@ async function openWall() {
   if (!current || wall.el.open) return;
   messageBox.blur();
   if (isOpen(panel)) closePanel();
-  wall.subject = wallSubject();
+  const s = wall.subject = wallSubject(), loading = wall.loading = new AbortController();
+  wall.start = { angle, tilt: tilt() + tiltOff, zoom: state.zoom, lift: 0 };
+  wall.view = { ...wall.start };
+  syncWallView();
   wall.msg.checked = false;
-  wall.msgRow.hidden = !wall.subject.message;
-  wall.img.hidden = true;
+  wall.msgRow.hidden = !s.message;
+  wall.img.hidden = wall.quickEl.hidden = true;
   wall.sizes.hidden = isPhone();
   if (isPhone()) wall.size = 'screen';
   const cssW = Math.min(screen.width, screen.height), cssH = Math.max(screen.width, screen.height);
@@ -1281,7 +1492,64 @@ async function openWall() {
   if (wall.el.showModal) wall.el.showModal(); else wall.el.setAttribute('open', '');
   stop();
   wall.el.focus({ preventScroll: true });   // rather than its first button
-  await drawWall(true);
+  noFile();
+  waitForWall();
+  try {
+    const lib = wall.lib ||= await import('./wallpaper.js');
+    // the quick preview uses the bouquet on screen, unless that's not (yet) the one to draw
+    const flowers = (x) => JSON.stringify([x.seed, x.recipe ? Object.entries(x.recipe.counts).filter(([, n]) => n).sort() : x.mix]);
+    const { cols, rows, aspect } = grid, cloud = flowers(s) === flowers(current) ? current.cloud
+      : await buildForVideo({ seed: s.seed, mix: s.mix, recipe: s.recipe, view: { cols, rows, aspect, region: { x0: 0, y0: 0, w: cols, h: rows * 0.6, trim: true }, tilt: tilt(), zoom: 1 } }, loading.signal);
+    if (loading.signal.aborted) return;
+    if (!wall.sizes.childElementCount) addWallSizes(lib);
+    wall.quick = new lib.Quick(wall.quickEl, cloud, { ...s.look, palette: s.design.palette(cloud.keys) });
+    resizeWall();
+  } catch (e) { if (!loading.signal.aborted) wallFailed(e); }
+}
+
+const WALL_SETTLE = 250;          // ms after the last change before the real picture is drawn
+
+function noFile() {
+  wall.run++;                      // the picture being drawn is out of date
+  wall.file = null;
+  wall.save.disabled = true;
+  wall.save.textContent = 'save';
+}
+
+// a different screen size, or the message switched on or off
+function resizeWall() {
+  if (!wall.quick) return;
+  const { lib } = wall, { W, H } = wall.size === 'screen' ? lib.screenSize(isPhone()) : lib.SIZES[wall.size];
+  setWallShape(W, H);
+  const was = wall.layout;
+  wall.layout = lib.wallLayout(W, H);
+  if (!was || was.W !== W || was.H !== H) stopWallWorker();
+  if (!wall.quick.g || wall.quick.g.full.W !== W || wall.quick.g.full.H !== H) wall.quick.resize(W, H);
+  wall.text = wall.msg.checked ? lib.layoutMessage(wall.subject.message, wall.layout) : null;
+  quickWall();
+  drawWall();
+}
+
+function quickWall() {
+  wall.shown = wall.quick.draw(wall.view, wall.text, wall.subject.stars ? wall.subject.seed : null);
+  wall.quickEl.hidden = false;
+  clearTimeout(wall.waitTimer);
+  wall.wait.hidden = true;
+}
+
+// the view was changed by hand: the quick preview now, the real picture once it has settled
+function adjustWall(change) {
+  if (!wall.view) return;
+  Object.assign(wall.view, change);
+  syncWallView();
+  if (!wall.quick) return;         // still loading: it will start from this view
+  noFile();
+  if (!wall.quickFrame) wall.quickFrame = requestAnimationFrame(() => { wall.quickFrame = 0; if (wall.quick) quickWall(); });
+  settleWall();
+}
+function settleWall() {
+  clearTimeout(wall.settleTimer);
+  wall.settleTimer = setTimeout(() => { if (wall.drag) settleWall(); else if (wall.quickFrame) settleWall(); else drawWall(); }, WALL_SETTLE);
 }
 
 function setWallShape(W, H) {
@@ -1295,9 +1563,14 @@ function closeWall() {
 }
 function wallClosed() {
   wall.run++;                      // whatever is still being drawn isn't wanted any more
+  wall.loading?.abort();
   stopWallWorker();
   clearTimeout(wall.waitTimer);
-  wall.file = wall.subject = null;
+  clearTimeout(wall.settleTimer);
+  cancelAnimationFrame(wall.quickFrame);
+  wall.quickFrame = 0;
+  wall.file = wall.subject = wall.view = wall.quick = wall.drag = wall.text = wall.shown = wall.layout = null;
+  wall.quickEl.width = wall.quickEl.height = 0;
   wall.img.removeAttribute('src');
   if (wall.url) URL.revokeObjectURL(wall.url);
   wall.url = '';
@@ -1314,7 +1587,7 @@ function stopWallWorker() {
 function wallWorker(Still) {
   let w = null, local = null, next = 0;
   const waiting = new Map();
-  const here = (m) => new Promise((r) => setTimeout(r, 30)).then(() => { local ||= new Still(); return m.build ? local.build(m.build) : local.draw(m.draw.look, m.draw.reserve); });
+  const here = (m) => new Promise((r) => setTimeout(r, 30)).then(() => { local ||= new Still(); return m.build ? local.build(m.build) : local.draw(m.draw); });
   if (!noWorker) {
     try {
       w = new Worker(new URL('./wall-worker.js', import.meta.url), { type: 'module' });
@@ -1330,69 +1603,74 @@ function wallWorker(Still) {
 
 function wallProgress(share) { wall.fill.style.width = `${share * 100}%`; }
 
-async function drawWall(rebuild) {
-  const run = ++wall.run, s = wall.subject, stale = () => run !== wall.run;
-  wall.file = null;
-  wall.save.disabled = true;
-  wall.save.textContent = 'save';
-  wall.frame.classList.add('stale');
+function waitForWall() {
   wallProgress(0.05);
   wall.bar.hidden = false;
-  wall.text.textContent = 'drawing your wallpaper…';
+  wall.status.textContent = 'drawing your wallpaper…';
   clearTimeout(wall.waitTimer);
   wall.waitTimer = setTimeout(() => { wall.wait.hidden = false; }, 300);   // only if it takes more than a moment
+}
+function wallFailed(e) {
+  console.error(e);
+  clearTimeout(wall.waitTimer);
+  wall.wait.hidden = false;
+  wall.bar.hidden = true;
+  wall.status.textContent = 'couldn’t make the wallpaper';
+  stopWallWorker();
+}
+
+// the real picture, exactly as the quick preview framed it
+async function drawWall() {
+  noFile();
+  clearTimeout(wall.settleTimer);
+  const run = wall.run, s = wall.subject, stale = () => run !== wall.run;
+  const { lib, layout, text, shown: { frame, outline } } = wall;
+  wall.save.textContent = 'drawing…';
   const t0 = performance.now(), times = {};
   try {
-    const lib = wall.lib ||= await import('./wallpaper.js');
-    if (stale()) return;
-    if (!wall.sizes.childElementCount) addWallSizes(lib);
-    const { W, H } = wall.size === 'screen' ? lib.screenSize(isPhone()) : lib.SIZES[wall.size];
-    setWallShape(W, H);
-    const layout = lib.wallLayout(W, H), text = wall.msg.checked ? lib.layoutMessage(s.message, layout) : null;
-    if (rebuild || !wall.built) {
-      stopWallWorker();
-      wall.worker = wallWorker(lib.Still);
-      const { seed, mix, recipe, angle: a, tilt: t } = s;
-      const keys = await wall.worker.ask({ build: { seed, mix, recipe, angle: a, tilt: t, layout } });
+    // a much larger bouquet needs more points, and a much smaller one is quicker with fewer
+    const k = wall.built ? frame.K / wall.built.K : 0;
+    if (k < 0.8 || k > 1.15) {
+      if (!wall.worker || wall.worker.busy) { stopWallWorker(); wall.worker = wallWorker(lib.Still); }   // don't wait for one nobody wants
+      const w = wall.worker, { seed, mix, recipe } = s;
+      wall.built = null;
+      w.busy = true;
+      const keys = await w.ask({ build: { seed, mix, recipe, frame, layout } });
+      w.busy = false;
+      if (wall.worker === w) wall.built = { K: frame.K, palette: s.design.palette(keys) };
       if (stale()) return;
-      wall.built = s.design.palette(keys);
     }
     times.build = performance.now() - t0;
-    wallProgress(0.6);
-    const still = await wall.worker.ask({ draw: { look: { ...s.look, palette: wall.built }, reserve: text ? text.gap + text.height : 0 } });
+    const still = await wall.worker.ask({ draw: { look: { ...s.look, palette: wall.built.palette }, frame } });
     if (stale()) return;
     times.draw = performance.now() - t0;
-    wallProgress(0.75);
     await new Promise((r) => setTimeout(r, 20));   // let the page breathe before the pixels
     if (stale()) return;
-    const picture = lib.paintWallpaper({ layout, still, text, starSeed: s.stars ? s.seed : null });
+    const picture = document.createElement('canvas'), painter = new Painter(picture);
+    painter.configure(layout);
+    lib.paintWallpaper(painter, { layout, still, frame, outline, text, starSeed: s.stars ? s.seed : null });
     times.paint = performance.now() - t0;
-    wallProgress(0.9);
     const blob = await new Promise((r) => picture.toBlob(r, 'image/png'));
     picture.width = picture.height = 0;            // iOS is slow to give canvas memory back
     if (stale()) return;
     if (!blob) throw new Error('the picture is too large for this browser');
+    const url = URL.createObjectURL(blob), next = Object.assign(new Image(), { src: url });
+    await next.decode().catch(() => {});           // so it replaces the quick preview without a gap
+    if (stale()) { URL.revokeObjectURL(url); return; }
     times.total = performance.now() - t0;
-    wall.file = new File([blob], lib.FILE_NAME, { type: 'image/png' });
     const old = wall.url;
-    wall.img.src = wall.url = URL.createObjectURL(wall.file);
+    wall.img.src = wall.url = url;
     wall.img.hidden = false;
+    await wall.img.decode().catch(() => {});
     if (old) URL.revokeObjectURL(old);
-    clearTimeout(wall.waitTimer);
-    wall.wait.hidden = true;
-    wall.frame.classList.remove('stale');
-    wall.save.disabled = false;
-    window.bouquetLastWallpaper = { W, H, cols: layout.cols, points: still.points, covered: still.covered, box: still.box, size: blob.size, layout, text, times };
-    if (debug) console.log(`wallpaper: ${W}×${H}, ${still.points} points, ${Math.round(times.total)} ms`, times);
-  } catch (e) {
     if (stale()) return;
-    console.error(e);
-    clearTimeout(wall.waitTimer);
-    wall.wait.hidden = false;
-    wall.bar.hidden = true;
-    wall.text.textContent = 'couldn’t make the wallpaper';
-    stopWallWorker();
-  }
+    wall.file = new File([blob], lib.FILE_NAME, { type: 'image/png' });
+    wall.quickEl.hidden = true;
+    wall.save.disabled = false;
+    wall.save.textContent = 'save';
+    window.bouquetLastWallpaper = { W: layout.W, H: layout.H, cols: layout.cols, points: still.points, covered: still.covered, box: still.box, size: blob.size, layout, text, frame, times };
+    if (debug) console.log(`wallpaper: ${layout.W}×${layout.H}, ${still.points} points, ${Math.round(times.total)} ms`, times);
+  } catch (e) { if (!stale()) wallFailed(e); }
 }
 
 function addWallSizes(lib) {
@@ -1403,7 +1681,7 @@ function addWallSizes(lib) {
     look.append(Object.assign(document.createElement('small'), { textContent: `${W} × ${H}` }));
     const row = document.createElement('label');
     row.append(input, look);
-    input.addEventListener('change', () => { wall.size = key; drawWall(true); });
+    input.addEventListener('change', () => { wall.size = key; resizeWall(); });
     wall.sizes.append(row);
   }
 }
@@ -1422,7 +1700,41 @@ async function saveWall() {
 
 wall.el.addEventListener('close', wallClosed);
 wall.el.addEventListener('click', (e) => { if (e.target === wall.el && (e.clientX < wall.el.offsetLeft || e.clientX > wall.el.offsetLeft + wall.el.offsetWidth)) closeWall(); });
-wall.msg.addEventListener('change', () => drawWall(false));
+wall.msg.addEventListener('change', resizeWall);
+
+const syncWall = {
+  tilt: bindSlider('wall-tilt', (v) => `${v}°`, (tilt) => adjustWall({ tilt })),
+  zoom: bindSlider('wall-zoom', (v) => `${Math.round(v * 100)}%`, (zoom) => adjustWall({ zoom })),
+  lift: bindSlider('wall-lift', (v) => `${v > 0 ? '+' : ''}${Math.round(v * 100)}`, (lift) => adjustWall({ lift })),
+};
+function syncWallView() {
+  const { view, start } = wall, turn = Math.round((((view.angle % TAU) + TAU) % TAU) * 180 / Math.PI) % 360;
+  for (const [key, sync] of Object.entries(syncWall)) if (document.activeElement !== $(`wall-${key}`) || +$(`wall-${key}`).value !== view[key]) { $(`wall-${key}`).value = view[key]; sync(); }
+  wall.frame.setAttribute('aria-valuenow', turn);
+  wall.frame.setAttribute('aria-valuetext', `${turn}°`);
+  wall.reset.disabled = Object.keys(start).every((key) => view[key] === start[key]);
+}
+onTap(wall.reset, () => adjustWall({ ...wall.start }));
+
+// drag the picture to turn the bouquet: once across is half a turn
+wall.frame.addEventListener('pointerdown', (e) => {
+  if (wall.drag || !wall.view || e.button > 0) return;
+  wall.drag = { id: e.pointerId, x: e.clientX };
+  wall.frame.setPointerCapture(e.pointerId);
+});
+wall.frame.addEventListener('pointermove', (e) => {
+  if (!wall.drag || e.pointerId !== wall.drag.id || e.clientX === wall.drag.x) return;
+  const dx = e.clientX - wall.drag.x;
+  wall.drag.x = e.clientX;
+  adjustWall({ angle: wall.view.angle + (dx / wall.frame.clientWidth) * Math.PI });
+});
+for (const ev of ['pointerup', 'pointercancel']) wall.frame.addEventListener(ev, (e) => { if (wall.drag?.id === e.pointerId) wall.drag = null; });
+wall.frame.addEventListener('keydown', (e) => {
+  const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+  if (!by || !wall.view) return;
+  e.preventDefault();
+  adjustWall({ angle: wall.view.angle + by * TAU / 72 });
+});
 onTap($('wall-cancel'), closeWall);
 onTap(wall.save, saveWall);
 onTap($('act-wall'), openWall);
@@ -1456,9 +1768,8 @@ if ('serviceWorker' in navigator && window.isSecureContext) {
 // --------------------------------------------------------------------------
 
 debugEl.hidden = !debug;
-grid = measureGrid();
-painter.configure(grid);
-rend.setGrid(grid.cols, grid.rows);
+useGrid(measureGrid());
+syncDetail();
 syncTiltSlider();
 syncSpeedSlider();
 syncExportLabels();
@@ -1475,6 +1786,7 @@ window.bouquet = {
     fps: frameStats.fps, targetFps: gov.fps, renderMs: median(frameStats.render), paintMs: median(frameStats.paint),
     points: current?.cloud.n ?? 0, covered: median(frameStats.covered), budget: current?.cloud.budget,
     grid: grid && { cols: grid.cols, rows: grid.rows, cw: grid.cw, ch: grid.ch, cellCss: grid.cw / grid.dpr, dpr: grid.dpr },
+    level: grid?.level, levelWhy: state.levelWhy, across: rend.box ? rend.box.x1 - rend.box.x0 : 0, box: rend.box && { ...rend.box }, off: grid && [grid.offX, grid.offY], star: grid && { cw: grid.star.cw, ch: grid.star.ch, dpr: grid.dpr },
     ink: painter.ink, weight: painter.weight, tilt: tilt(), events: gov.events.slice(),
     buildMs: current?.ms, theme: current?.design.theme.name, seed: current?.seed, recipe: current?.recipe, ready: !!current && fade >= 1,
   }),

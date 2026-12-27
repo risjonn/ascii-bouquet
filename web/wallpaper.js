@@ -3,9 +3,11 @@
 // Same renderer and characters as the live view on a much finer grid. The heavy part (Still:
 // building the points and shading them into characters) has no DOM in it and runs in
 // wall-worker.js; the page turns the characters into pixels and adds the stars and the message.
+// While the framing is being adjusted, Quick draws the same scene small and coarse on the page.
+// Both follow one frame (frameBouquet), measured in pixels of the full picture.
 
 import { buildForView } from './builder.js';
-import { Renderer, Painter, viewMatrix, ASPECT, CAMERA_DIST, FONT_STACK, STAR_CHARS } from './renderer.js';
+import { Renderer, Painter, fitGeometry, ASPECT, FONT_STACK, STAR_CHARS } from './renderer.js';
 import { makeStars, placeStars, starLevel } from './stars.js';
 
 export const FILE_NAME = 'ascii-bouquet-wallpaper.png';
@@ -22,7 +24,10 @@ const MAX_POINTS = 900_000;
 const CLEAR = { upright: { top: 0.3, bottom: 0.12, side: 0.03 }, wide: { top: 0.06, bottom: 0.06, side: 0.06 } };
 const CLOCK_STARS = 0.45;         // stars behind the clock are this bright
 const STAR_CELLS = 2;             // stars sit on a grid this many times coarser, to look as big as in the app
+const STAR_EXTRA = 1.5;           // more stars than the live sky per cell, as the bouquet hides some of them
 const CELL_MIN = 5;               // px; characters any narrower turn to mush
+const QUICK = { side: 620, across: 90 };   // the quick preview: px along its short side, characters across
+const WIDE_LIFT = 0.04;           // wide screens have no spare height: let the bouquet move this much of it
 
 export const isWide = (W, H) => W > H * 0.85;
 
@@ -35,56 +40,57 @@ export function screenSize(phone) {
   return { label: 'this screen', W: Math.floor(W * k), H: Math.floor(H * k) };
 }
 
-// the character grid, and the space for the bouquet (and its message) in pixels
-export function wallLayout(W, H) {
+// The character grid, and the space for the bouquet (and its message) in pixels. A quick layout is
+// a smaller, coarser picture of the same scene: `scale` is its size, and `area` stays full size.
+export function wallLayout(W, H, quick = false) {
   const c = isWide(W, H) ? CLEAR.wide : CLEAR.upright;
   const area = { x: W * c.side, y: H * c.top, w: W * (1 - 2 * c.side), h: H * (1 - c.top - c.bottom) };
-  const cw = Math.max(CELL_MIN, Math.round(Math.min(W, area.h * 1.1) / ACROSS)), ch = Math.round(cw * ASPECT);
-  const cols = Math.floor(W / cw), rows = Math.floor(H / ch);
-  return { W, H, cw, ch, cols, rows, offX: (W - cols * cw) >> 1, offY: (H - rows * ch) >> 1, aspect: ch / cw, area };
+  const scale = quick ? Math.min(1, QUICK.side / Math.min(W, H)) : 1, w = Math.round(W * scale), h = Math.round(H * scale);
+  const cw = Math.max(CELL_MIN, Math.round((Math.min(W, area.h * 1.1) * scale) / (quick ? QUICK.across : ACROSS))), ch = Math.round(cw * ASPECT);
+  const cols = Math.floor(w / cw), rows = Math.floor(h / ch);
+  return { W: w, H: h, cw, ch, cols, rows, offX: (w - cols * cw) >> 1, offY: (h - rows * ch) >> 1, aspect: ch / cw, area, scale, full: { W, H } };
 }
 
-// Scale and position that fill the space from one angle. A live bouquet has to fit all the way
-// round; a still one can be larger.
-function fitStill(P, n, angle, tilt, g, reserve) {
-  const R = viewMatrix(angle, tilt), D = CAMERA_DIST;
-  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, fmax = 1;
-  for (let i = 0; i < n; i++) {
-    const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
-    const f = D / (D - (R[6] * x + R[7] * y + R[8] * z));
-    const X = (R[0] * x + R[1] * y + R[2] * z) * f, Y = ((R[3] * x + R[4] * y + R[5] * z) * f) / g.aspect;
-    if (X < x0) x0 = X;
-    if (X > x1) x1 = X;
-    if (Y < y0) y0 = Y;
-    if (Y > y1) y1 = Y;
-    if (f > fmax) fmax = f;
-  }
-  const { area } = g, w = area.w / g.cw - 1, h = (area.h - reserve) / g.ch - 1;
-  const K = Math.min(w / (x1 - x0), h / (y1 - y0));
-  const midX = (area.x + area.w / 2 - g.offX) / g.cw, midY = (area.y + (area.h - reserve) / 2 - g.offY) / g.ch;
-  return { K, cx: midX - (K * (x0 + x1)) / 2, cy: midY + (K * (y0 + y1)) / 2, fmax };
+// Where the bouquet and its message go, in full-size pixels.
+// geo: fitGeometry with aspect 1, which covers a whole turn, so turning never changes the size.
+// lift: -1 to 1, down or up within the space that's left (or that a zoomed bouquet overflows by).
+export function frameBouquet(geo, { angle, tilt, zoom, lift }, { area, full: { W, H } }, text) {
+  const reserve = text ? text.gap + text.height : 0, tall = geo.y1 - geo.y0;
+  const K = zoom * Math.min(area.w / 2 / geo.maxXTrim, (area.h - reserve) / tall);
+  const spare = area.h - reserve - K * tall, room = Math.max(Math.abs(spare) / 2, isWide(W, H) ? H * WIDE_LIFT : 0);
+  const top = area.y + spare / 2 - lift * room, bottom = top + K * tall;
+  // the message moves with the bouquet, but never out of the clear space
+  const textTop = text ? Math.max(area.y, Math.min(bottom + text.gap, area.y + area.h - text.height)) : null;
+  return { angle, tilt, K, cx: area.x + area.w / 2, cy: top + K * geo.y1, fmax: geo.fmax, textTop, overlap: !!text && textTop < bottom };
+}
+
+// the same frame in the cells of a grid
+const inCells = (f, g) => ({ K: (f.K * g.scale) / g.cw, cx: (f.cx * g.scale - g.offX) / g.cw, cy: (f.cy * g.scale - g.offY) / g.ch, fmax: f.fmax });
+
+function shade(rend, look, frame, g) {
+  const { K, cx, cy } = inCells(frame, g);
+  rend.frame({ ...look, angle: frame.angle, tilt: frame.tilt, K, cx, cy, aspect: g.aspect, fade: 1 });
 }
 
 // The part that runs in the worker. build() returns the material keys, for the page to colour;
-// draw() can then be called again (with or without a message) without another build.
+// draw() can then be called again for other frames without another build.
 export class Still {
-  // job: { seed, mix, recipe, angle, tilt, layout }
-  build({ seed, mix, recipe, angle, tilt, layout: g }) {
-    Object.assign(this, { angle, tilt, g });
+  // job: { seed, mix, recipe, frame, layout }
+  build({ seed, mix, recipe, frame, layout: g }) {
+    this.g = g;
     this.cloud = buildForView({ seed, mix, recipe, view: {
-      cols: g.cols, rows: g.rows, aspect: g.aspect, tilt, zoom: 1, angle, maxPoints: MAX_POINTS,
-      fit: (P, n) => fitStill(P, n, angle, tilt, g, 0),
+      cols: g.cols, rows: g.rows, aspect: g.aspect, tilt: frame.tilt, zoom: 1, angle: frame.angle, maxPoints: MAX_POINTS,
+      fit: () => inCells(frame, g),
     } });
     return this.cloud.keys;
   }
 
-  // look: { palette, fog, ao, spec }; reserve: pixels to keep free under the bouquet
-  draw(look, reserve) {
+  // look: { palette, fog, ao, spec }
+  draw({ look, frame }) {
     const { cloud, g } = this, rend = new Renderer();
     rend.setCloud(cloud);
     rend.setGrid(g.cols, g.rows);
-    const { K, cx, cy } = fitStill(cloud.P, cloud.n, this.angle, this.tilt, g, reserve);
-    rend.frame({ ...look, angle: this.angle, tilt: this.tilt, K, cx, cy, aspect: g.aspect, fade: 1 });
+    shade(rend, look, frame, g);
     return { w: g.cols, h: g.rows, glyph: rend.glyph, rgb: rend.rgb, box: rend.box, points: cloud.n, covered: rend.covered };
   }
 }
@@ -93,12 +99,67 @@ export class Still {
 // on the page: pixels, stars and the message
 // --------------------------------------------------------------------------
 
+// The quick preview, drawn on the page from a bouquet that's already built.
+export class Quick {
+  constructor(canvas, cloud, look) {
+    Object.assign(this, { cloud, look, painter: new Painter(canvas), rend: new Renderer(), geos: new Map() });
+    this.rend.setCloud(cloud);
+  }
+
+  resize(W, H) {
+    this.g = wallLayout(W, H, true);
+    this.painter.configure(this.g);
+    this.rend.setGrid(this.g.cols, this.g.rows);
+  }
+
+  geometry(tilt) {
+    const { P, n } = this.cloud;
+    if (!this.geos.has(tilt)) {
+      this.outer ||= outermost(P, n);
+      const all = fitGeometry(P, n, tilt, 1, Math.max(1, Math.floor(n / 3000))), tips = fitGeometry(this.outer, this.outer.length / 3, tilt, 1, 1);
+      this.geos.set(tilt, { ...all, y0: Math.min(all.y0, tips.y0), y1: Math.max(all.y1, tips.y1), fmax: Math.max(all.fmax, tips.fmax) });
+    }
+    return this.geos.get(tilt);
+  }
+
+  // Returns what the full picture needs to match this one: the frame, and the outline the stars avoid.
+  draw(view, text, starSeed) {
+    const { g, rend, painter } = this, frame = frameBouquet(this.geometry(view.tilt), view, g, text);
+    shade(rend, this.look, frame, g);
+    const outline = outlineOf(rend, g);
+    paintWallpaper(painter, { layout: g, still: rend, frame, outline, text, starSeed });
+    return { frame, outline };
+  }
+}
+
+// The farthest point in each of many directions: thin tips and ribbon ends that a sample can miss.
+function outermost(P, n) {
+  const A = 48, B = 24, far = new Float32Array(A * B), at = new Int32Array(A * B).fill(-1);
+  for (let i = 0; i < n; i++) {
+    const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2], r = Math.hypot(x, y, z) || 1e-6;
+    const k = Math.min(B - 1, Math.floor(((y / r + 1) / 2) * B)) * A + Math.min(A - 1, Math.floor(((Math.atan2(z, x) / Math.PI + 1) / 2) * A));
+    if (r > far[k]) { far[k] = r; at[k] = i; }
+  }
+  return Float32Array.from([...at].filter((i) => i >= 0).flatMap((i) => [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]));
+}
+
+// each row of characters, from the bouquet's first to its last (stars don't shine through gaps), in full-size pixels
+function outlineOf({ glyph }, g) {
+  const spans = [];
+  for (let y = 0; y < g.rows; y++) {
+    let a = -1, b = -1;
+    for (let x = 0; x < g.cols; x++) if (glyph[y * g.cols + x]) { if (a < 0) a = x; b = x; }
+    spans.push(a < 0 ? [Infinity, -Infinity] : [(g.offX + a * g.cw) / g.scale, (g.offX + (b + 1) * g.cw) / g.scale]);
+  }
+  return { spans, y0: g.offY / g.scale, rowH: g.ch / g.scale };
+}
+
 const textFont = (px) => `400 ${px}px ${FONT_STACK}`;
 
 // The message in evenly long lines: { lines, px, lineH, height, gap }, or null without one.
 export function layoutMessage(message, g) {
   if (!message) return null;
-  const wide = isWide(g.W, g.H), unit = Math.min(g.W, g.area.h * 1.1);
+  const { W, H } = g.full, wide = isWide(W, H), unit = Math.min(W, g.area.h * 1.1);
   const px = Math.round(unit * (wide ? 0.024 : 0.034)), lineH = Math.round(px * 1.6), gap = Math.round(px * 1.5);
   const ctx = document.createElement('canvas').getContext('2d');
   ctx.font = textFont(px);
@@ -129,33 +190,40 @@ export function layoutMessage(message, g) {
   return { lines, px, lineH, gap, height: lines.length * lineH };
 }
 
-// scene: { layout, still (from draw), text (from layoutMessage), starSeed (null: no stars) }
-export function paintWallpaper({ layout: g, still, text, starSeed }) {
-  const canvas = document.createElement('canvas'), painter = new Painter(canvas), ctx = painter.ctx;
-  painter.configure(g);
+// scene: { layout, still (the characters), frame, outline, text (from layoutMessage), starSeed (null: no stars) }
+export function paintWallpaper(painter, { layout: g, still, frame, outline, text, starSeed }) {
+  const ctx = painter.ctx;
+  painter.prev = { x0: 0, y0: 0, x1: g.cols, y1: g.rows };   // redraw all of it
   painter.paint(still);
-  const textTop = still.box ? g.offY + still.box.y1 * g.ch + (text ? text.gap : 0) : g.area.y;
-  if (starSeed !== null) drawStars(ctx, g, still, starSeed, text && { top: textTop - text.px, bottom: textTop + text.height + text.px });
+  ctx.save();
+  ctx.scale(g.scale, g.scale);     // the rest is in full-size pixels
+  if (starSeed !== null) drawStars(ctx, wallLayout(g.full.W, g.full.H), outline, starSeed, text && { top: frame.textTop - text.px, bottom: frame.textTop + text.height + text.px });
   if (text) {
     ctx.font = textFont(text.px);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.direction = /^[^\p{L}]*[\p{Script=Arabic}\p{Script=Hebrew}]/u.test(text.lines[0]) ? 'rtl' : 'ltr';
+    const write = () => text.lines.forEach((line, i) => ctx.fillText(line, g.full.W / 2, frame.textTop + (i + 0.5) * text.lineH));
+    if (frame.overlap) {           // over the flowers: a soft shadow keeps it readable
+      ctx.shadowColor = 'rgb(6, 6, 18)';
+      ctx.shadowBlur = text.px * 0.7 * g.scale;
+      ctx.fillStyle = 'rgb(6, 6, 18)';
+      for (let i = 0; i < 4; i++) write();
+      ctx.shadowBlur = 0;
+    }
     ctx.fillStyle = 'rgba(240, 234, 250, 0.88)';
-    text.lines.forEach((line, i) => ctx.fillText(line, g.W / 2, textTop + (i + 0.5) * text.lineH));
+    write();
   }
-  return canvas;
+  ctx.restore();
 }
 
-function drawStars(ctx, g, still, seed, textBand) {
-  const cw = g.cw * STAR_CELLS, ch = g.ch * STAR_CELLS, cols = Math.floor(g.W / cw), rows = Math.floor(g.H / ch);
-  // on each row, from the bouquet's first character to its last (stars don't shine through gaps)
-  const span = Array.from({ length: g.rows }, () => [Infinity, -Infinity]);
-  for (let y = 0; y < g.rows; y++) for (let x = 0; x < g.cols; x++) if (still.glyph[y * g.cols + x]) { span[y][0] = Math.min(span[y][0], x); span[y][1] = x; }
-  const blocked = (cx, cy) => {
-    const top = cy * ch, x0 = (cx * cw - g.offX) / g.cw - 3, x1 = ((cx + 1) * cw - g.offX) / g.cw + 3;
+// g: the full-size layout, whatever size is being drawn, so every star keeps its place
+function drawStars(ctx, g, { spans, y0, rowH }, seed, textBand) {
+  const cw = g.cw * STAR_CELLS, ch = g.ch * STAR_CELLS, cols = Math.floor(g.W / cw), rows = Math.floor(g.H / ch), pad = 3 * g.cw;
+  const hidden = ({ cx, cy }) => {
+    const top = cy * ch, x0 = cx * cw - pad, x1 = (cx + 1) * cw + pad;
     if (textBand && top + ch > textBand.top && top < textBand.bottom) return true;
-    for (let y = Math.max(0, Math.floor((top - g.offY) / g.ch) - 1); y <= Math.min(g.rows - 1, Math.ceil((top + ch - g.offY) / g.ch) + 1); y++) if (x1 > span[y][0] && x0 < span[y][1]) return true;
+    for (let y = Math.max(0, Math.floor((top - y0) / rowH) - 1); y <= Math.min(spans.length - 1, Math.ceil((top + ch - y0) / rowH)); y++) if (x1 > spans[y][0] && x0 < spans[y][1]) return true;
     return false;
   };
   ctx.font = `400 100px ${FONT_STACK}`;
@@ -163,7 +231,9 @@ function drawStars(ctx, g, still, seed, textBand) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const wide = isWide(g.W, g.H), clock = CLEAR.upright.top;
-  for (const s of placeStars(makeStars(seed), cols, rows, blocked)) {
+  // placed first and hidden after, so turning the bouquet covers stars but never moves one
+  for (const s of placeStars(makeStars(seed), cols, rows, () => false, STAR_EXTRA)) {
+    if (hidden(s)) continue;
     const { b, char } = starLevel(s, 0, false), y = (s.cy + 0.5) * ch;
     // dim behind the clock, easing back to full just below it
     const k = wide ? 1 : CLOCK_STARS + (1 - CLOCK_STARS) * Math.min(1, Math.max(0, (y / g.H - clock) / 0.08));

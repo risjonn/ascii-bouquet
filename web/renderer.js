@@ -336,10 +336,23 @@ export class Painter {
     this.ctx = canvas.getContext('2d', { alpha: false });
   }
 
-  // g: { W, H, cw, ch, cols, rows, offX, offY } in device pixels
+  // g: { W, H, cw, ch, cols, rows, offX, offY } in device pixels. g.star, optional, is the same for
+  // the stars' own grid: they keep their size and place when the characters get finer.
   configure(g) {
+    const sameSize = this.img && this.W === g.W && this.H === g.H;
     Object.assign(this, g);
+    this.star = g.star || g;
     const { W, H } = g;
+    if (sameSize) {   // only the characters changed
+      this.base.set(this.grad);
+      this.stars = [];
+      this.starCell = null;
+      this.buildAtlas();
+      this.prev = null;
+      this.pix.set(this.base);
+      this.ctx.putImageData(this.img, 0, 0);
+      return;
+    }
     this.canvas.width = W; this.canvas.height = H;
     this.img = this.ctx.createImageData(W, H);
     this.pix = new Uint32Array(this.img.data.buffer);
@@ -372,7 +385,8 @@ export class Painter {
     this.stars = stars;
     this.starCell = stars.length ? new Uint8Array(this.cols * this.rows) : null;
     for (const s of stars) {
-      this.starCell[s.ci] = 1;
+      s.cells = this.cellsUnder(s);
+      for (const ci of s.cells) this.starCell[ci] = 1;
       const L = level(s);
       s.key = this.starKey(L);
       this.drawStar(s, L);
@@ -380,10 +394,18 @@ export class Painter {
     this.prev = { x0: 0, y0: 0, x1: this.cols, y1: this.rows };   // the next paint redraws everything
   }
 
+  // the characters a star shares pixels with
+  cellsUnder(s) {
+    const { cw, ch, cols, rows, offX, offY, star: g } = this, X = g.offX + s.cx * g.cw - offX, Y = g.offY + s.cy * g.ch - offY, out = [];
+    for (let y = Math.max(0, Math.floor(Y / ch)); y <= Math.min(rows - 1, Math.floor((Y + g.ch - 1) / ch)); y++)
+      for (let x = Math.max(0, Math.floor(X / cw)); x <= Math.min(cols - 1, Math.floor((X + g.cw - 1) / cw)); x++) out.push(y * cols + x);
+    return out;
+  }
+
   starKey(L) { return ((L.b * 48) | 0) * 4 + L.char; }
 
   drawStar(s, L) {
-    const { W, cw, ch, offX, offY, base, bgR, bgG, bgB } = this;
+    const { W, base, bgR, bgG, bgB } = this, { cw, ch, offX, offY } = this.star;
     const G = this.starGlyphs[L.char], a = G.a, k0 = Math.round(L.b * 256);
     const [r, g, b] = s.rgb, X = offX + s.cx * cw, Y = offY + s.cy * ch;
     for (let py = 0; py < ch; py++) {
@@ -401,14 +423,14 @@ export class Painter {
   // redraw stars whose brightness or character changed; cells the bouquet covers right now
   // only update the background (the next paint shows them when uncovered)
   twinkle(level, rend) {
-    const { W, cw, ch, offX, offY, pix, base } = this;
+    const { W, pix, base } = this, { cw, ch, offX, offY } = this.star;
     for (const s of this.stars) {
       if (!s.tw && !s.sp) continue;
       const L = level(s), key = this.starKey(L);
       if (key === s.key) continue;
       s.key = key;
       this.drawStar(s, L);
-      if (rend && rend.glyph && rend.glyph[s.ci]) continue;
+      if (rend && rend.glyph && s.cells.some((ci) => rend.glyph[ci])) continue;
       const X = offX + s.cx * cw, Y = offY + s.cy * ch;
       for (let y = Y; y < Y + ch; y++) pix.set(base.subarray(y * W + X, y * W + X + cw), y * W + X);
       this.ctx.putImageData(this.img, 0, 0, X, Y, cw, ch);
@@ -426,7 +448,15 @@ export class Painter {
   }
 
   renderAtlas(weight) {
+    this.glyphs = this.glyphMasks(RAMP, weight, this);
+    this.starGlyphs = this.glyphMasks(STAR_CHARS, weight, this.star);
     const { cw, ch } = this;
+    // the three densest: # % @
+    this.ink = this.glyphs.slice(-3).reduce((t, G) => t + G.a.reduce((s, v) => s + v, 0), 0) / (3 * 255 * cw * ch);
+    this.weight = weight;
+  }
+
+  glyphMasks(chars, weight, { cw, ch }) {
     const c = document.createElement('canvas');
     c.width = cw; c.height = ch;
     const x = c.getContext('2d', { willReadFrequently: true });
@@ -439,31 +469,18 @@ export class Painter {
     const asc = m.fontBoundingBoxAscent ?? size * 0.8, desc = m.fontBoundingBoxDescent ?? size * 0.2;
     const baseline = (ch - (asc + desc)) / 2 + asc;
     x.fillStyle = '#fff';
-    this.glyphs = [];
-    let ink = 0;
-    for (let i = 0; i < RAMP.length; i++) {
-      x.clearRect(0, 0, cw, ch);
-      x.fillText(RAMP[i], cw / 2, baseline);
-      const d = x.getImageData(0, 0, cw, ch).data;
-      const a = new Uint8Array(cw * ch);
-      let r0 = ch, r1 = 0, sum = 0;
-      for (let p = 0; p < cw * ch; p++) {
-        a[p] = d[p * 4 + 3];
-        sum += a[p];
-        if (a[p]) { const row = (p / cw) | 0; if (row < r0) r0 = row; r1 = row + 1; }
-      }
-      if (i >= RAMP.length - 3) ink += sum / (255 * cw * ch) / 3;   // the three densest: # % @
-      this.glyphs.push({ a, r0, r1 });
-    }
-    this.starGlyphs = STAR_CHARS.map((chr) => {
+    return Array.from(chars, (chr) => {
       x.clearRect(0, 0, cw, ch);
       x.fillText(chr, cw / 2, baseline);
-      const d = x.getImageData(0, 0, cw, ch).data, a = new Uint8Array(cw * ch);
-      for (let p = 0; p < cw * ch; p++) a[p] = d[p * 4 + 3];
-      return { a };
+      const d = x.getImageData(0, 0, cw, ch).data;
+      const a = new Uint8Array(cw * ch);
+      let r0 = ch, r1 = 0;
+      for (let p = 0; p < cw * ch; p++) {
+        a[p] = d[p * 4 + 3];
+        if (a[p]) { const row = (p / cw) | 0; if (row < r0) r0 = row; r1 = row + 1; }
+      }
+      return { a, r0, r1 };
     });
-    this.weight = weight;
-    this.ink = ink;
   }
 
   paint(rend) {

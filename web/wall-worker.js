@@ -7,7 +7,7 @@ self.onmessage = (e) => {
   try {
     if (build) self.postMessage({ id, result: still.build(build) });
     else {
-      const r = still.draw(draw.look, draw.reserve);
+      const r = still.draw(draw);
       self.postMessage({ id, result: r }, [r.glyph.buffer, r.rgb.buffer]);
     }
   } catch (err) {

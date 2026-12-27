@@ -44,6 +44,9 @@ button { font: inherit; color: inherit; }
   -webkit-user-select: none;
 }
 #view.dragging { cursor: grabbing; }
+/* the old picture, fading out when the characters change size */
+.ghost { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; opacity: 0; transition: opacity 0.35s ease; }
+.ghost.on { opacity: 1; transition: none; }
 
 /* --- messages --------------------------------------------------------- */
 
@@ -300,6 +303,17 @@ input[type="range"]::-moz-range-thumb {
 input[type="range"]:focus-visible { outline: none; }
 input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 5px rgba(234, 166, 194, 0.35); }
 
+/* a row of options, one of which is on */
+.choices { display: flex; gap: 6px; }
+.choices label { position: relative; flex: 1 1 0; cursor: pointer; }
+.choices input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.choices span { display: block; padding: 8px 4px; border: 1px solid var(--line); border-radius: 12px; font-size: 11.5px; text-align: center; color: var(--ink-dim); }
+.choices :checked + span { border-color: rgba(234, 166, 194, 0.55); background: rgba(234, 166, 194, 0.07); color: var(--ink); }
+.choices :focus-visible + span { outline: 1px solid var(--ink-dim); outline-offset: 1px; }
+.detail { padding: 4px 0 6px; }
+.detail .row { margin: 0 0 6px; }
+.detail small { font-size: 10px; color: var(--ink-dim); }
+
 .toggle {
   display: flex;
   align-items: center;
@@ -411,6 +425,14 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 5px 
   max-height: 62dvh;
 }
 .maker > * { flex: none; }
+.maker .grab { width: 100%; padding: 12px 0 8px; border: 0; background: none; }
+.maker .grab:focus-visible { outline: 1px solid var(--ink-faint); outline-offset: -2px; border-radius: 12px; }
+.maker .pages.moving, .maker .pages.dragged { flex: none; overflow: hidden; }
+.maker .pages.moving { transition: height 0.25s cubic-bezier(0.2, 0.8, 0.2, 1); }
+@media (max-width: 899px) and (orientation: portrait), (max-width: 899px) and (min-height: 501px) {
+  .maker.short .pages { flex: none; height: 0; overflow: hidden; visibility: hidden; }
+  .maker.short .foot { margin-top: 0; }
+}
 .tabs { display: flex; gap: 4px; margin: 2px 0 10px; border-bottom: 1px solid var(--line); }
 .tabs button {
   flex: 1;
@@ -553,7 +575,15 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 5px 
 .wall .foot { width: 100%; max-width: 516px; margin-left: auto; margin-right: auto; }
 .wall[open] { display: flex; flex-direction: column; }
 .wall::backdrop { background: rgba(3, 3, 10, 0.7); }
-.wall h2 { margin: 0 0 10px; font-size: 11px; font-weight: 400; letter-spacing: 0.14em; color: var(--ink-faint); }
+.wall-head { display: flex; align-items: center; justify-content: space-between; margin: 0 0 6px; }
+.wall-head button { min-height: 32px; margin-right: -10px; padding: 4px 10px; border: 0; background: none; font: inherit; font-size: 12px; color: var(--accent); cursor: pointer; }
+.wall-head button:disabled { color: var(--ink-faint); cursor: default; }
+.wall-view { width: 100%; max-width: 516px; margin: 8px auto 0; }
+.wall-view p { margin: 0 0 2px; font-size: 11px; text-align: center; color: var(--ink-dim); }
+.wall-view label { display: grid; grid-template-columns: 48px 1fr 46px; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-dim); }
+.wall-view input[type="range"] { margin: 0; touch-action: none; }
+.wall-view output { text-align: right; color: var(--ink); font-variant-numeric: tabular-nums; }
+.wall h2 { margin: 0; font-size: 11px; font-weight: 400; letter-spacing: 0.14em; color: var(--ink-faint); }
 .wall-stage { position: relative; flex: 1 1 0; min-height: 120px; container-type: size; display: grid; place-items: center; }
 /* the picture's shape (--w x --h, set from JS), as large as fits */
 .wall-frame {
@@ -566,8 +596,11 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 5px 
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
 }
 .wall-frame.wide { border-radius: 8px; }
-.wall-frame img { display: block; width: 100%; height: 100%; transition: opacity 0.2s; }
-.wall-frame.stale img { opacity: 0.35; }
+.wall-frame { cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.wall-frame:active { cursor: grabbing; }
+.wall-frame:focus { outline: none; }
+.wall-frame:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
+.wall-frame img, .wall-frame canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; pointer-events: none; }
 .wall-clock {
   position: absolute;
   inset: 8% 12% 72%;
@@ -593,7 +626,10 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 5px 
 .wall .toggle { margin-top: 6px; }
 .wall [hidden] { display: none; }
 @media (orientation: landscape) and (max-height: 500px) {
-  .wall h2 { display: none; }
+  /* the picture on the left, everything else beside it */
+  .wall[open] { display: grid; grid-template-columns: 38% 1fr; grid-template-rows: auto auto auto auto 1fr; column-gap: 24px; align-items: end; width: min(760px, 100vw); }
+  .wall-stage { grid-column: 1; grid-row: 1 / -1; align-self: stretch; }
+  .wall > :not(.wall-stage) { grid-column: 2; }
 }
 
 /* --- a gift someone opened --------------------------------------------- */

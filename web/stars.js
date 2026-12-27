@@ -52,8 +52,8 @@ export function sweptMask(cloud, cols, rows, aspect, fit, tiltDeg) {
 }
 
 // Stars for a grid: about DENSITY per cell, skipping blocked cells (the bouquet's sweep, the bar).
-export function placeStars(pool, cols, rows, blocked) {
-  const want = Math.round(cols * rows * DENSITY), taken = new Set(), out = [];
+export function placeStars(pool, cols, rows, blocked, density = 1) {
+  const want = Math.round(cols * rows * DENSITY * density), taken = new Set(), out = [];
   for (const s of pool) {
     if (out.length >= want) break;
     const cx = Math.min(cols - 1, Math.floor(s.x * cols)), cy = Math.min(rows - 1, Math.floor(s.y * rows));

@@ -37,6 +37,8 @@
 <body>
   <canvas id="view" role="img" aria-label="A 3D bouquet of flowers drawn in coloured ASCII, slowly spinning"></canvas>
 
+  <canvas id="ghost" class="ghost" width="0" height="0" aria-hidden="true"></canvas>
+
   <p id="loading" class="loading">growing a bouquet…</p>
   <p id="toast" class="toast" aria-live="polite"></p>
   <p id="hint" class="hint" role="note" hidden>
@@ -113,6 +115,14 @@
     </section>
 
     <section class="group">
+      <div class="detail" role="radiogroup" aria-labelledby="detail-label">
+        <p class="row"><span id="detail-label">detail</span><small id="detail-note"></small></p>
+        <div class="choices">
+          <label><input type="radio" name="detail" id="detail-standard"><span>standard</span></label>
+          <label><input type="radio" name="detail" id="detail-high"><span>high</span></label>
+          <label><input type="radio" name="detail" id="detail-max"><span>max</span></label>
+        </div>
+      </div>
       <label class="toggle"><span>fog</span><input type="checkbox" id="fog" checked></label>
       <label class="toggle"><span>shadows</span><input type="checkbox" id="shadows" checked></label>
       <label class="toggle"><span>highlights</span><input type="checkbox" id="highlights" checked></label>
@@ -134,7 +144,7 @@
   </aside>
 
   <aside id="maker" class="panel maker" role="dialog" aria-label="Make a bouquet" aria-hidden="true" tabindex="-1">
-    <div class="grab" id="mk-grab"><span></span></div>
+    <button type="button" class="grab" id="mk-grab" aria-label="Make the bouquet bigger" aria-expanded="true"><span></span></button>
     <header class="panel-head">
       <h2>make a bouquet</h2>
       <button type="button" id="mk-close" class="close" aria-label="Close the bouquet maker">
@@ -181,16 +191,26 @@
   </aside>
 
   <dialog id="wall" class="wall" tabindex="-1" aria-labelledby="wall-title">
-    <h2 id="wall-title">wallpaper</h2>
+    <header class="wall-head">
+      <h2 id="wall-title">wallpaper</h2>
+      <button type="button" id="wall-reset" disabled>reset</button>
+    </header>
     <div class="wall-stage" id="wall-stage">
-      <div class="wall-frame" id="wall-frame">
-        <img id="wall-img" alt="Preview of the wallpaper" hidden>
+      <div class="wall-frame" id="wall-frame" tabindex="0" role="slider" aria-label="Turn the bouquet" aria-valuemin="0" aria-valuemax="359">
+        <img id="wall-img" alt="" draggable="false" hidden>
+        <canvas id="wall-quick" hidden></canvas>
         <div class="wall-clock" id="wall-clock"><span>clock</span></div>
       </div>
       <div class="wall-wait" id="wall-wait" role="status" hidden>
         <span id="wall-text"></span>
         <div class="job-bar" id="wall-bar"><span id="wall-fill"></span></div>
       </div>
+    </div>
+    <div class="wall-view">
+      <p>drag the picture to turn it</p>
+      <label><span>tilt</span><input type="range" id="wall-tilt" min="-10" max="60" step="1"><output id="out-wall-tilt"></output></label>
+      <label><span>zoom</span><input type="range" id="wall-zoom" min="0.6" max="1.6" step="0.01"><output id="out-wall-zoom"></output></label>
+      <label><span>height</span><input type="range" id="wall-lift" min="-1" max="1" step="0.02"><output id="out-wall-lift"></output></label>
     </div>
     <div class="wall-sizes" id="wall-sizes" role="radiogroup" aria-label="Size" hidden></div>
     <label class="toggle" id="wall-msg-row" hidden><span>include message on wallpaper</span><input type="checkbox" id="wall-msg"></label>
