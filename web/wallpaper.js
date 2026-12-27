@@ -19,10 +19,10 @@ export const SIZES = {
 const MAX_PIXELS = 16_000_000;    // iOS refuses canvases much larger than this
 const ACROSS = 180;               // characters across the bouquet's space
 const MAX_POINTS = 900_000;
-// Upright screens leave room for the lock screen: its clock and widgets at the top, the
-// flashlight and camera buttons at the bottom. On wide ones the bouquet is centred.
-const CLEAR = { upright: { top: 0.3, bottom: 0.12, side: 0.03 }, wide: { top: 0.06, bottom: 0.06, side: 0.06 } };
-const CLOCK_STARS = 0.45;         // stars behind the clock are this bright
+// The margins, and where the middle of the bouquet rests, in fractions of the screen. Upright
+// screens leave room at the bottom for the lock screen's flashlight and camera buttons; clocks
+// differ from phone to phone, so the bouquet just rests a little low and can be moved.
+const CLEAR = { upright: { top: 0.05, bottom: 0.08, side: 0.03, rest: 0.54 }, wide: { top: 0.06, bottom: 0.06, side: 0.06, rest: 0.5 } };
 const STAR_CELLS = 2;             // stars sit on a grid this many times coarser, to look as big as in the app
 const STAR_EXTRA = 1.5;           // more stars than the live sky per cell, as the bouquet hides some of them
 const CELL_MIN = 5;               // px; characters any narrower turn to mush
@@ -53,12 +53,15 @@ export function wallLayout(W, H, quick = false) {
 
 // Where the bouquet and its message go, in full-size pixels.
 // geo: fitGeometry with aspect 1, which covers a whole turn, so turning never changes the size.
-// lift: -1 to 1, down or up within the space that's left (or that a zoomed bouquet overflows by).
+// lift: 0 is the resting place, 1 and -1 the top and bottom of the space (or, for a bouquet zoomed
+// past it, as far as shows its ends).
 export function frameBouquet(geo, { angle, tilt, zoom, lift }, { area, full: { W, H } }, text) {
   const reserve = text ? text.gap + text.height : 0, tall = geo.y1 - geo.y0;
   const K = zoom * Math.min(area.w / 2 / geo.maxXTrim, (area.h - reserve) / tall);
-  const spare = area.h - reserve - K * tall, room = Math.max(Math.abs(spare) / 2, isWide(W, H) ? H * WIDE_LIFT : 0);
-  const top = area.y + spare / 2 - lift * room, bottom = top + K * tall;
+  const wide = isWide(W, H), spare = area.h - reserve - K * tall, ends = [area.y, area.y + spare].sort((a, b) => a - b);
+  const middle = H * (wide ? CLEAR.wide : CLEAR.upright).rest - (K * tall) / 2;
+  const rest = spare > 0 ? Math.min(ends[1], Math.max(ends[0], middle)) : area.y + spare / 2, least = wide ? H * WIDE_LIFT : 0;
+  const top = rest - lift * Math.max(least, lift > 0 ? rest - ends[0] : ends[1] - rest), bottom = top + K * tall;
   // the message moves with the bouquet, but never out of the clear space
   const textTop = text ? Math.max(area.y, Math.min(bottom + text.gap, area.y + area.h - text.height)) : null;
   return { angle, tilt, K, cx: area.x + area.w / 2, cy: top + K * geo.y1, fmax: geo.fmax, textTop, overlap: !!text && textTop < bottom };
@@ -230,14 +233,11 @@ function drawStars(ctx, g, { spans, y0, rowH }, seed, textBand) {
   ctx.font = `400 ${(100 * cw) / ctx.measureText('M').width}px ${FONT_STACK}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const wide = isWide(g.W, g.H), clock = CLEAR.upright.top;
   // placed first and hidden after, so turning the bouquet covers stars but never moves one
   for (const s of placeStars(makeStars(seed), cols, rows, () => false, STAR_EXTRA)) {
     if (hidden(s)) continue;
     const { b, char } = starLevel(s, 0, false), y = (s.cy + 0.5) * ch;
-    // dim behind the clock, easing back to full just below it
-    const k = wide ? 1 : CLOCK_STARS + (1 - CLOCK_STARS) * Math.min(1, Math.max(0, (y / g.H - clock) / 0.08));
-    ctx.fillStyle = `rgba(${s.rgb.join(',')},${(b * k).toFixed(3)})`;
+    ctx.fillStyle = `rgba(${s.rgb.join(',')},${b.toFixed(3)})`;
     ctx.fillText(STAR_CHARS[char], (s.cx + 0.5) * cw, y);
   }
 }
