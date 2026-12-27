@@ -27,10 +27,17 @@ export const AO_PROBE_SPACING = 0.35;
 export const AO_PART_STRENGTH = {     // AO scaled per part (missing parts count as 1.0)
   lavender: 0.3,                      // packed buds would otherwise occlude each other and dull the spike
   paper: 0.5,
+  // a flower's own parts can differ from the rest of it: 'kind.role'
+  'hibiscus.column': 0.2, 'hibiscus.pollen': 0.15, 'hibiscus.stigma': 0.15,   // sticks out of the trumpet, so keep it bright
+  sunflower: 0.25, 'sunflower.seed': 0, 'sunflower.seed2': 0,         // flat layers of rays would dull each other; the disc has its own shading
+  orchid: 0.6, 'orchid.lip': 0.3, 'orchid.lip2': 0.3,
 };
 export const SPEC_PART = {            // glossiness per part (missing parts count as 0)
   rose: 1.0, tulip: 1.0, lily: 0.6, daisy: 0.25, lavender: 0.2, babys: 0.2,
   stem: 0.2, leaf: 0.25, paper: 0.0, ribbon: 0.9,
+  hibiscus: 0.35, 'hibiscus.column': 0.5, 'hibiscus.pollen': 0, 'hibiscus.stigma': 0.6,   // silky petals, dusty pollen
+  sunflower: 0.2, 'sunflower.seed': 0, 'sunflower.seed2': 0,
+  orchid: 0.5, 'orchid.lip': 0.9, 'orchid.lip2': 0.9,                                     // waxy, with a shiny lip
 };
 
 // --------------------------------------------------------------------------
@@ -93,7 +100,8 @@ const RIBBONS = ['#ffd166', '#ffffff', '#e63946', '#ff8fab', '#c77dff', '#80ffdb
 const GREENS = ['#4caf50', '#5fae55', '#3e8e41', '#6aa84f', '#5a9e57'];
 const LEAVES = ['#5fb760', '#4f9d4a', '#6cbf5a', '#3f8f4f'];
 const CENTRES = ['#ffcf40', '#ffb703', '#f4c430', '#ffd23f'];
-const VIVID_ROLES = new Set(['petal', 'petal2', 'center', 'center2', 'throat', 'anther', 'lav', 'lav2', 'bloom']);
+const VIVID_ROLES = new Set(['petal', 'petal2', 'center', 'center2', 'throat', 'anther', 'lav', 'lav2', 'bloom',
+  'pollen', 'stigma2', 'lip', 'lip2']);
 const GLOBAL_ROLES = new Set(['stem', 'stem2', 'leaf', 'leaf2', 'paper', 'paper2', 'ribbon', 'ribbon2']);
 
 const clamp = (v, lo = 0, hi = 1) => (v < lo ? lo : v > hi ? hi : v);
@@ -150,6 +158,23 @@ function flowerColors(kind, theme, rng) {
     const tint = hexc(rng.choice(theme.petals));
     return { lav: mix(hexc('#a487dc'), tint, 0.18), lav2: mix(hexc('#56388a'), tint, 0.12) };
   }
+  if (kind === 'hibiscus') {
+    // bunga raya: usually red, leaning toward the theme's own reddest colour
+    const redness = (h) => { const [r, g, b] = hexc(h); return r - 0.6 * g - 0.5 * b; };
+    const reddest = theme.petals.reduce((a, b) => (redness(b) > redness(a) ? b : a));
+    const petal = rng.random() < 0.75 ? jitter(mix(hexc(reddest), [226, 24, 38], 0.55), rng, 10) : pick(theme.petals);
+    return { petal, petal2: mix(shade(petal, 0.36), [80, 0, 24], 0.5), column: mix(petal, [255, 236, 214], 0.72),
+      pollen: hexc('#ffd02e'), stigma2: hexc('#e0142c') };
+  }
+  if (kind === 'sunflower') {
+    const petal = jitter(mix(hexc('#ffc414'), hexc(rng.choice(theme.petals)), 0.08), rng, 8);
+    return { petal, petal2: mix(petal, [226, 104, 0], 0.6), seed: hexc('#4a2010'), seed2: hexc('#b9682a') };
+  }
+  if (kind === 'orchid') {
+    const petal = rng.random() < 0.5 ? pick(theme.lights, 5) : mix(pick(theme.petals), [255, 255, 255], 0.35);
+    const lip = hexc(rng.choice(['#d6127c', '#b5179e', '#c9184a']));
+    return { petal, petal2: mix(petal, lip, 0.5), lip, lip2: hexc('#ffc928'), bud: mix(petal, [150, 190, 90], 0.45) };
+  }
   return { bloom: pick(theme.lights, 6), twig: hexc('#93b47c') };   // baby's breath
 }
 
@@ -178,6 +203,14 @@ function frame(axis, twist = 0) {
   const ez = cross(ex, a);
   const c = Math.cos(twist), s = Math.sin(twist);
   return fromColumns(add(mul(ex, c), mul(ez, s)), a, add(mul(ex, -s), mul(ez, c)));
+}
+
+// Like frame(), but the local z axis points as far up as it can, for flowers with a right way up.
+function uprightFrame(axis) {
+  const a = unit(axis);
+  if (Math.abs(a[1]) > 0.995) return frame(axis);
+  const ez = unit(sub(UP, mul(a, a[1])));
+  return fromColumns(cross(a, ez), a, ez);
 }
 
 // --------------------------------------------------------------------------
@@ -403,6 +436,9 @@ class Cloud {
 class Placer {
   constructor(cloud, M, T, idx, scale = 1) { Object.assign(this, { cloud, M, T, idx, scale }); }
   m(role) { return this.cloud.mat(GLOBAL_ROLES.has(role) ? role : `${this.idx}:${role}`); }
+  // give the parts that follow an object id of their own (0: back to the head's), so the
+  // renderer draws an outline where they pass in front of the rest of the flower
+  own(k) { this.cloud.obj = k ? k + this.idx : 10 + this.idx; }
   add(g, ma, mb, mt, ao) { this.cloud.add(g, ma, mb, mt, ao, { M: this.M, T: this.T, scale: this.scale }); }
 }
 
@@ -569,10 +605,157 @@ function buildBabys(pl, rng, s) {
   }
 }
 
-const BUILDERS = { daisy: buildDaisy, lily: buildLily, rose: buildRose, tulip: buildTulip, lavender: buildLavender, babys: buildBabys };
-const SIZES = { daisy: 3.5, lily: 4.6, rose: 3.7, tulip: 2.7, lavender: 1.5, babys: 2.4 };
+// Bunga raya: five broad overlapping petals flaring from a trumpet, each with one edge over its
+// neighbour, and the long staminal column. The column is an object of its own, so the renderer
+// outlines it against the petals.
+function buildHibiscus(pl, rng, s) {
+  const L = rng.uniform(4.5, 4.9), th0 = rad(rng.uniform(16, 22)), th1 = rad(rng.uniform(92, 102));
+  const [rF, hF] = centerline((t) => th0 + (th1 - th0) * t ** 0.9, L, 0.3);
+  const base = rng.uniform(0, TAU), A = rng.uniform(0.76, 0.82);
+  for (let k = 0; k < 5; k++) {
+    const phi = base + (k * TAU) / 5 + rng.uniform(-0.05, 0.05), wave = rng.uniform(0, TAU);
+    const half = (u) => { u = clamp(u); return A * (0.8 + 0.12 * u) * Math.sqrt(clamp(1 - u ** 4.5)); };
+    const petal = petalFn(phi, rF, hF, half, 0.05);
+    const g = grid((u, v, out, o) => {
+      petal(u, v, out, o);
+      const w = 2 * v - 1;
+      out[o + 1] += 0.45 * w * u + 0.17 * u ** 3 * Math.sin(5.5 * Math.PI * v + wave);   // overlap, and the ruffled rim
+    }, s);
+    const vein = (i) => 0.22 * (0.5 + 0.5 * Math.cos(9 * Math.PI * (2 * g.V[i] - 1))) * (1 - g.U[i]);
+    pl.add(g, pl.m('petal'), pl.m('petal2'), (i) => Math.max(1 - smoothstep(0.24, 0.46, g.U[i]), vein(i)),
+      (i) => (0.5 + 0.5 * smoothstep(0.1, 0.5, g.U[i])) * (0.3 + 0.85 * smoothstep(0.02, 0.6, g.V[i])));   // the edge under its neighbour is in shadow
+  }
+  receptacle(pl, s, 0.5, 0.9);
+
+  pl.own(1000);
+  const b = rng.uniform(0, TAU), lean = rng.uniform(1.5, 1.9), H = rng.uniform(5.2, 5.6);
+  const e = [Math.cos(b), 0, Math.sin(b)];
+  const curve = bezier([0, 0.2, 0], [0, H * 0.55, 0], add(mul(e, lean), [0, H, 0]));
+  pl.add(tube(curve, 0.2, s, 5), pl.m('column'), pl.m('column'), 0, 1.4);
+  const nPollen = 30;
+  for (let k = 0; k < nPollen; k++) {
+    const u = 0.46 + (0.46 * k) / (nPollen - 1), a = k * 2.4, c = curve(u), rr = 0.46;
+    const g = ellipsoid(add(c, [rr * Math.cos(a), 0.08, rr * Math.sin(a)]), [0.19, 0.19, 0.19], s);
+    pl.add(g, pl.m('pollen'), pl.m('pollen'), 0, 1.6);
+  }
+  const tip = curve(1), T = unit(sub(tip, curve(0.95))), F = frame(T);
+  for (let k = 0; k < 5; k++) {
+    const a = (TAU * k) / 5, q = [0.36 * Math.cos(a), 0.14, 0.36 * Math.sin(a)];
+    const at = [0, 1, 2].map((i) => tip[i] + F[i * 3] * q[0] + F[i * 3 + 1] * q[1] + F[i * 3 + 2] * q[2]);
+    pl.add(ellipsoid(at, [0.25, 0.22, 0.25], s), pl.m('stigma2'), pl.m('stigma2'), 0, 1.3);
+  }
+  pl.own(0);
+}
+
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+
+// Sunflower: florets on the disc sit at golden-angle steps, which makes the Fibonacci spirals.
+// Every eighth floret lies on the same spiral; shading alternate spirals keeps the swirl
+// visible when a floret is only about a character wide.
+function buildSunflower(pl, rng, s) {
+  const rc = rng.uniform(2.15, 2.3), Ro = rng.uniform(4.35, 4.6), hand = rng.random() < 0.5 ? 1 : -1;
+  for (const [n, sc, y, tone] of [[17, 1.0, 0.1, 0], [17, 0.94, -0.18, 0.3]]) {
+    for (let k = 0; k < n; k++) {
+      const phi = (TAU * (k + (tone ? 0.5 : 0))) / n + rng.uniform(-0.05, 0.05), r0 = rc * 0.88;
+      const Lk = (Ro - r0) * sc * rng.uniform(0.94, 1.04), lift = rng.uniform(0.35, 0.7), droop = rng.uniform(0.5, 1.0);
+      const W = rng.uniform(0.56, 0.64), radius = (u) => r0 + Lk * u;
+      const half = (u) => { u = clamp(u); return (W * Math.sin(Math.PI * (0.16 + 0.84 * u) ** 0.8)) / radius(u); };
+      const g = grid(petalFn(phi, radius, (u) => y + lift * u - droop * u * u, half, 0.15, 0.2), s);
+      pl.add(g, pl.m('petal'), pl.m('petal2'), (i) => clamp(tone + 0.6 * (1 - g.U[i]) ** 4),
+        (i) => (tone ? 0.5 : 0.85 + 0.35 * g.U[i]) * (0.7 + 0.3 * smoothstep(0, 0.3, Math.min(g.V[i], 1 - g.V[i]))));
+    }
+  }
+  const N = 89, fx = new Float64Array(N), fz = new Float64Array(N), fr = rc / Math.sqrt(N);
+  for (let k = 0; k < N; k++) {
+    const r = rc * Math.sqrt((k + 0.5) / N), a = hand * k * GOLDEN_ANGLE;
+    fx[k] = r * Math.cos(a); fz[k] = r * Math.sin(a);
+  }
+  const nearest = (x, z) => {
+    let best = 0, d = Infinity;
+    for (let k = 0; k < N; k++) { const q = (x - fx[k]) ** 2 + (z - fz[k]) ** 2; if (q < d) { d = q; best = k; } }
+    return [best, Math.min(1, Math.sqrt(d) / (fr * 1.05))];   // 0 at a floret's centre, 1 between florets
+  };
+  const g = grid((u, v, out, o) => {
+    const a = TAU * v, r = rc * u, x = r * Math.cos(a), z = r * Math.sin(a);
+    out[o] = x; out[o + 2] = z;
+    out[o + 1] = 0.3 + 0.55 * Math.sin(Math.PI * Math.min(1, 0.32 + 0.68 * u)) + 0.1 * (1 - nearest(x, z)[1] ** 2);
+  }, s);
+  const near = new Float32Array(g.n), arm = new Uint8Array(g.n);
+  for (let i = 0; i < g.n; i++) { const [k, d] = nearest(g.P[i * 3], g.P[i * 3 + 2]); near[i] = d; arm[i] = (k % 8) % 2; }
+  pl.add(g, pl.m('seed'), pl.m('seed2'), (i) => (arm[i] ? 0.95 : 0.1) * (1 - 0.4 * near[i] ** 2),
+    (i) => (arm[i] ? 1.2 : 0.3) * (1 - 0.4 * near[i] ** 3) * (1 - 0.45 * smoothstep(0.88, 1, g.U[i])));   // dark rim against the rays
+  receptacle(pl, s, rc * 0.95, 0.9);
+}
+
+// Moth orchid: 3 to 5 blooms along an arching spray, with a couple of buds at its tip. Local z
+// is up (see uprightFrame), so the lips hang at the bottom.
+function buildOrchid(pl, rng, s) {
+  const side = rng.random() < 0.5 ? 1 : -1, n = rng.randint(3, 5);
+  const flip = (p) => [p[0] * side, p[1], p[2]];
+  const start = flip([-1.6, -0.2, -3.0]);
+  const spray = bezier(start, flip([-5.4, 1.0, 2.4]), flip([0.6, 1.8, 6.6]), flip([4.7, 1.0, -1.6]));
+  pl.add(tube(bezier([0, -0.5, 0], [start[0] * 0.3, -0.5, -2.2], start), 0.12, s), pl.m('stem'));
+  pl.add(tube(spray, 0.12, s), pl.m('stem'), pl.m('leaf'), 0.4);
+  const blade = (ang, L, W, y0, curl, round) => (u, v, out, o) => {
+    const w = (2 * v - 1) * W * Math.sin(Math.PI * clamp(u) ** round) ** 0.6, c = Math.cos(ang), sn = Math.sin(ang);
+    out[o] = c * L * u - sn * w; out[o + 2] = sn * L * u + c * w;
+    out[o + 1] = y0 + curl * u * u - 0.12 * w * w;
+  };
+  for (let k = 0; k < n; k++) {
+    const u = 0.3 + (0.6 * k) / (n - 1), size = (n === 3 ? 1.95 : n === 4 ? 1.75 : 1.6) * (1.06 - 0.14 * (k / (n - 1)));
+    const c = spray(u), at = add(c, [0, k % 2 ? 1.25 : 0.45, -0.1]);   // every other one stands forward, so they don't merge
+    const f = unit([rng.uniform(-0.16, 0.16) + 0.05 * c[0], 1, rng.uniform(-0.22, 0.02)]);
+    const roll = rng.uniform(-0.12, 0.12), up = unit(sub([Math.sin(roll), 0, Math.cos(roll)], mul(f, dot([Math.sin(roll), 0, Math.cos(roll)], f))));
+    const M = fromColumns(cross(f, up), f, up), q = [0, 0, 0];
+    const put = (fn) => grid((a, b, out, o) => {
+      fn(a, b, q, 0);
+      for (let i = 0; i < 3; i++) out[o + i] = at[i] + size * (M[i * 3] * q[0] + M[i * 3 + 1] * q[1] + M[i * 3 + 2] * q[2]);
+    }, s);
+    pl.own(1000 + 50 * (k + 1));
+    pl.add(tube(bezier(c, at), 0.07, s, 3), pl.m('stem'));
+    for (const deg of [90, 228, 312]) {   // sepals: one up, two down and out
+      const g = put(blade(rad(deg), 1.02, 0.27, 0, -0.08, 0.85));
+      pl.add(g, pl.m('petal'), pl.m('petal2'), (i) => 0.4 + 0.4 * (1 - g.U[i]) ** 2, 0.62);
+    }
+    for (const deg of [12, 168]) {        // the two broad round petals, in front of the sepals
+      const g = put(blade(rad(deg), 1.12, 0.5, 0.14, 0.1, 0.8));
+      pl.add(g, pl.m('petal'), pl.m('petal2'), (i) => 0.8 * (1 - g.U[i]) ** 3, (i) => 0.8 + 0.4 * smoothstep(0, 0.4, g.U[i]));
+    }
+    // the lip: a tongue hanging forward, two side lobes and a yellow throat; and the small column above
+    const lip = put((a, b, out, o) => {
+      const w = (2 * b - 1) * 0.3 * Math.sin(Math.PI * (0.12 + 0.86 * clamp(a)) ** 0.75);
+      out[o] = w; out[o + 1] = 0.2 + 0.5 * Math.sin(Math.PI * 0.75 * a) - 0.5 * Math.abs(w); out[o + 2] = -0.05 - 0.72 * a;
+    });
+    pl.add(lip, pl.m('lip'), pl.m('lip2'), (i) => 0.5 * (1 - lip.U[i]) ** 3, 1.3);
+    const E = (p, rr, role) => {
+      const x = [0, 1, 2].map((i) => at[i] + size * (M[i * 3] * p[0] + M[i * 3 + 1] * p[1] + M[i * 3 + 2] * p[2]));
+      pl.add(ellipsoid(x, mul(rr, size), s, M), pl.m(role));
+    };
+    for (const x of [-0.2, 0.2]) E([x, 0.42, -0.14], [0.13, 0.16, 0.17], 'lip');
+    E([0, 0.45, -0.08], [0.11, 0.12, 0.1], 'lip2');
+    E([0, 0.32, 0.1], [0.1, 0.2, 0.12], 'petal');
+  }
+  pl.own(0);
+  for (const [u, r] of [[0.97, 0.34], [1, 0.26]]) {
+    const c = spray(u);
+    pl.add(ellipsoid(add(c, [0.15 * side * (u === 1 ? 2 : -1), 0.15, -0.25]), [r, r, r * 1.3], s), pl.m('bud'));
+  }
+}
+
+const BUILDERS = { daisy: buildDaisy, lily: buildLily, rose: buildRose, tulip: buildTulip, lavender: buildLavender, babys: buildBabys,
+  hibiscus: buildHibiscus, sunflower: buildSunflower, orchid: buildOrchid };
+const SIZES = { daisy: 3.5, lily: 4.6, rose: 3.7, tulip: 2.7, lavender: 1.5, babys: 2.4, hibiscus: 4.1, sunflower: 4.5, orchid: 4.4 };
 const MAIN_KINDS = [['daisy', 3.0], ['rose', 2.6], ['tulip', 2.4], ['lily', 2.0]];
+// The mix is versioned because a share link only carries a seed: links made before the newer
+// flowers were added (mix 1) still grow the same bouquet.
+export const MIX = 2;
+const MAIN_KINDS_2 = [['daisy', 2.6], ['rose', 2.4], ['tulip', 2.2], ['lily', 1.7], ['hibiscus', 2.0], ['orchid', 1.1]];
+const MAX_OF_KIND = { hibiscus: 3, orchid: 1 };
+const FACES_OUT = { sunflower: [50, 64], orchid: [35, 68], hibiscus: [24, 74] };   // head angles from vertical that suit them
+const SUNFLOWER_CHANCE = 0.3;         // a feature flower: never more than one
 const FILLER_KINDS = [['lavender', 1.0], ['babys', 1.2]];
+// these grow out along their length in the bloom-in instead of opening from the centre
+const growsAlong = (kind) => kind === 'lavender' || kind === 'babys' || kind === 'orchid';
 const headScale = (kind) => (kind === 'lavender' || kind === 'babys' ? FILLER_SCALE : HEAD_SCALE);
 
 // --------------------------------------------------------------------------
@@ -598,16 +781,21 @@ const ROUND = {
 };
 
 export class Design {
-  constructor(seed, themeName = null) {
+  constructor(seed, themeName = null, mix = MIX) {
     const rng = new Rng(seed);
     this.seed = seed;
     Object.assign(this, ROUND);
     this.theme = rng.choice(THEMES);
-    const kinds = MAIN_KINDS.map((k) => k[0]), weights = MAIN_KINDS.map((k) => k[1]);
+    const pool = mix >= 2 ? MAIN_KINDS_2 : MAIN_KINDS, kinds = pool.map((k) => k[0]), weights = pool.map((k) => k[1]);
+    const tooMany = (list) => mix >= 2 && Object.entries(MAX_OF_KIND).some(([k, m]) => list.filter((x) => x === k).length > m);
     let mains;
     do mains = rng.choices(kinds, weights, rng.randint(...this.COUNTS[0]));
-    while (new Set(mains).size < 3);
+    while (new Set(mains).size < 3 || tooMany(mains));
+    if (mix >= 2 && rng.random() < SUNFLOWER_CHANCE) mains[0] = 'sunflower';
     mains.sort((a, b) => SIZES[b] - SIZES[a]);
+    // the newer flowers are best seen face on, so one of the others is the crown on top (if there is one)
+    const top = mains.findIndex((k) => !FACES_OUT[k]);
+    mains.unshift(...mains.splice(top, 1));
     const fillers = rng.choices(FILLER_KINDS.map((k) => k[0]), FILLER_KINDS.map((k) => k[1]), rng.randint(...this.COUNTS[1]));
 
     this.flowers = [];
@@ -635,11 +823,11 @@ export class Design {
 
   place(rng, kind, maxDeg, factor, crown = false) {
     const size = SIZES[kind] * headScale(kind) * this.HEAD_MUL;
-    const lowest = Math.cos(rad(maxDeg));
+    const range = FACES_OUT[kind], highest = range ? Math.cos(rad(range[0])) : 1, lowest = Math.cos(rad(range ? range[1] : maxDeg));
     for (let attempt = 0; attempt < 600; attempt++) {
       let th;
       if (crown) th = rad(rng.uniform(0, 12));
-      else th = Math.acos(1 - rng.random() * (1 - lowest));
+      else th = Math.acos(highest - rng.random() * (highest - lowest));
       const ph = rng.uniform(0, TAU);
       const d = [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)];
       const k = rng.uniform(0.96, 1.04);
@@ -648,7 +836,7 @@ export class Design {
       if (kind === 'lavender') pos = add(pos, d);
       if (this.flowers.some((f) => norm(sub(pos, f.pos)) < (size + f.size) * factor)) continue;
       const rel = sub(pos, this.DOME_C).map((x, a) => x / this.DOME_R[a] ** 2);
-      let axis = unit(add(unit(rel), mul(UP, 0.35)));
+      let axis = unit(add(unit(rel), mul(UP, range ? 0.1 : 0.35)));
       axis = unit(add(axis, [rng.gauss(0, 0.08), 0, rng.gauss(0, 0.08)]));
       this.flowers.push({ kind, size, pos, axis, th, twist: rng.uniform(0, TAU), seed: rng.randrange(1 << 30), tone: rng.random() });
       return;
@@ -685,6 +873,12 @@ export class Design {
     return c >= 0 ? this.flowers[+key.slice(0, c)].kind : key.replace(/2$/, '');
   }
 
+  // a material's value in a per-part table: its own 'kind.role' entry if there is one, or its part's
+  partValue(table, key, fallback) {
+    const part = this.partOf(key);
+    return table[`${part}.${key.slice(key.indexOf(':') + 1)}`] ?? table[part] ?? fallback;
+  }
+
   // ---------------------------------------------------------------- build
 
   build(s) {
@@ -715,13 +909,13 @@ export class Design {
       cl.add(tube(bezier(G, E), r, s), cl.mat('stem'), cl.mat('stem2'), 0.3 + 0.5 * f.tone, 0.55 * FOLIAGE_DIM);
       // the head: opens from its own centre (lavender and baby's breath grow along their length)
       cl.obj = 10 + i;
-      const along = f.kind === 'lavender' || f.kind === 'babys';
+      const along = growsAlong(f.kind);
       headAnchor[i] = cl.anchor(pos);
       headAxis.set(axis, i * 3);
       cl.tag = { g: along ? GG.along : GG.head, alongU: false, a: headAnchor[i] };
       const start = cl.ma.n;
       const sc = headScale(f.kind) * this.HEAD_MUL;
-      BUILDERS[f.kind](new Placer(cl, frame(axis, f.twist), pos, i, sc), new Rng(f.seed), s / sc);
+      BUILDERS[f.kind](new Placer(cl, f.kind === 'orchid' ? uprightFrame(axis) : frame(axis, f.twist), pos, i, sc), new Rng(f.seed), s / sc);
       if (along) {   // how far out from the base each point is, 0..1
         const Pa = cl.P.a, T = cl.at.a;
         let far = 1e-6;
@@ -978,9 +1172,9 @@ function coverage(c, s, view, L) {
 }
 
 // view: { cols, rows, aspect, region: {x0, y0, w, h, margin, trim} (cells), tilt (deg), zoom }
-export function buildForView({ seed, view }) {
+export function buildForView({ seed, view, mix = MIX }) {
   const t0 = performance.now();
-  const design = new Design(seed);
+  const design = new Design(seed, null, mix);
   // a probe build at a fixed spacing: it fills the AO grid, finds the scale on screen, and
   // tells us how many points a spacing gives
   const probe = design.build(AO_PROBE_SPACING);
@@ -1003,7 +1197,7 @@ export function buildForView({ seed, view }) {
   const t1 = performance.now();
   const parts = data.keys.map((k) => design.partOf(k));
   const strength = new Float32Array(data.n);
-  const aoPart = parts.map((q) => AO_PART_STRENGTH[q] ?? 1.0);
+  const aoPart = data.keys.map((k) => design.partValue(AO_PART_STRENGTH, k, 1.0));
   for (let i = 0; i < data.n; i++) strength[i] = aoPart[data.ma[i]];
   const [aoF, aoB] = bakeAO(data.P, data.N, data.n, strength, probe);
   const t2 = performance.now();
@@ -1020,7 +1214,7 @@ export function buildForView({ seed, view }) {
   radii.sort((a, b) => a - b);
   return {
     ...data, aoF, aoB, parts,
-    spec: Float32Array.from(parts, (q) => SPEC_PART[q] ?? 0),
+    spec: Float32Array.from(data.keys, (k) => design.partValue(SPEC_PART, k, 0)),
     centreY: (y0 + y1) / 2, radius: radii[Math.floor(0.99 * (radii.length - 1))],
     spacing: s, wantSpacing: want,
     budget: { points: budget, reason, covered: Math.round(covered), target: Math.round(target) },

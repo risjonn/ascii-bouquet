@@ -1,7 +1,7 @@
 // main.js - the page: sizes the character grid to the screen, asks the worker for
 // bouquets, runs the render loop (30 fps, or 24 on slow devices), and wires up the controls.
 
-import { Design, THEMES, Rng, buildForView, DENSITY } from './builder.js';
+import { Design, THEMES, Rng, buildForView, DENSITY, MIX } from './builder.js';
 import { Renderer, Painter, fitGeometry, layoutFit, ASPECT, TURN_SECONDS, GROW } from './renderer.js';
 import { makeStars, placeStars, sweptMask, starLevel } from './stars.js';
 
@@ -35,6 +35,8 @@ const rend = new Renderer();
 const painter = new Painter(canvas);
 
 const state = {
+  // which mix of flowers the seed grows: links from before the mix grew have no v, and keep the old one
+  mix: params.has('seed') ? clamp(parseInt(params.get('v'), 10) || 1, 1, MIX) : MIX,
   seed: params.has('seed') ? parseInt(params.get('seed'), 10) >>> 0 : randomSeed(),
   paused: false, speedUser: null, tiltUser: null, zoom: 1, fog: true, shadows: true, highlights: true, stars: true,
 };
@@ -197,7 +199,7 @@ function requestBuild(kind, seed = state.seed) {
   lastReq = {
     id, kind, seed, t0: performance.now(),
     themeName: kind === 'new' ? firstTheme : null, recolor: kind === 'new' ? firstRecolor : 0,
-    msg: { id, seed, view: { cols: grid.cols, rows: grid.rows, aspect: grid.aspect, region: fitRegion(), tilt: tilt(), zoom: state.zoom } },
+    msg: { id, seed, mix: kind === 'new' ? state.mix : current.mix, view: { cols: grid.cols, rows: grid.rows, aspect: grid.aspect, region: fitRegion(), tilt: tilt(), zoom: state.zoom } },
   };
   send(lastReq);
   clearTimeout(growingTimer);
@@ -215,12 +217,12 @@ function onBuilt(id, cloud) {
   const linkTheme = THEMES.find((t) => t.name === req.themeName);
   if (inPlace) ({ design, recolor } = current);
   else if (linkTheme && req.recolor > 0) {
-    design = new Design(req.seed);
+    design = new Design(req.seed, null, req.msg.mix);
     design.recolor(recolorRng(req.seed, req.recolor), linkTheme);
     recolor = req.recolor;
-  } else design = new Design(req.seed, req.themeName);
+  } else design = new Design(req.seed, req.themeName, req.msg.mix);
   if (req.kind === 'new') { firstTheme = null; firstRecolor = 0; }
-  const entry = { cloud, design, recolor, seed: req.seed, geo: geometryFor(cloud), ms };
+  const entry = { cloud, design, recolor, seed: req.seed, mix: req.msg.mix, geo: geometryFor(cloud), ms };
   if (inPlace) swapIn(entry, true);
   else if (!current) swapIn(entry);
   else { pending = entry; fadeTarget = 0; }
@@ -282,6 +284,7 @@ function checkDensity() {
 // --------------------------------------------------------------------------
 
 function newBouquet() {
+  state.mix = MIX;
   state.seed = randomSeed();
   requestBuild('new');
 }
@@ -827,6 +830,7 @@ function shareUrl() {
   const u = new URL(location.href);
   u.search = '';
   u.searchParams.set('seed', current.seed);
+  if (current.mix > 1) u.searchParams.set('v', current.mix);
   u.searchParams.set('theme', current.design.theme.name);
   if (current.recolor) u.searchParams.set('r', current.recolor);
   u.hash = '';
@@ -915,7 +919,7 @@ async function exportVideo() {
   job.fill.style.width = '0%';
   showJob('preparing video…');
   const started = performance.now();
-  const seed = current.seed, design = current.design;
+  const { seed, design, mix } = current;
   try {
     const ex = await import('./export.js');
     const path = await ex.supportedPath();
@@ -923,7 +927,7 @@ async function exportVideo() {
     if (path === 'mediarecorder') showJob('preparing video…', 'This browser has no WebCodecs, so the video is recorded in real time and may stutter.');
     const view = ex.videoView();
     const vt = state.tiltUser ?? TILT_PORTRAIT;    // the video is portrait
-    const cloud = await buildForVideo({ seed, view: { cols: view.cols, rows: view.rows, aspect: view.aspect, region: view.region, tilt: vt, zoom: state.zoom } }, ac.signal);
+    const cloud = await buildForVideo({ seed, mix, view: { cols: view.cols, rows: view.rows, aspect: view.aspect, region: view.region, tilt: vt, zoom: state.zoom } }, ac.signal);
     // one full turn at the speed chosen with the slider; reduced motion doesn't slow the video
     const seconds = TURN_SECONDS / clamp(state.speedUser || 1, 0.5, 2);
     const run = path === 'webcodecs' ? ex.encodeLoop : ex.recordLoop;
