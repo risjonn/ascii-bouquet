@@ -168,7 +168,7 @@ function flowerColors(kind, theme, rng) {
   }
   if (kind === 'sunflower') {
     const petal = jitter(mix(hexc('#ffc414'), hexc(rng.choice(theme.petals)), 0.08), rng, 8);
-    return { petal, petal2: mix(petal, [226, 104, 0], 0.6), seed: hexc('#4a2010'), seed2: hexc('#b9682a') };
+    return { petal, petal2: mix(petal, [226, 104, 0], 0.6), seed: hexc('#4a2010'), seed2: hexc('#cf7a34') };
   }
   if (kind === 'orchid') {
     const petal = rng.random() < 0.5 ? pick(theme.lights, 5) : mix(pick(theme.petals), [255, 255, 255], 0.35);
@@ -650,10 +650,10 @@ function buildHibiscus(pl, rng, s) {
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
 // Sunflower: florets on the disc sit at golden-angle steps, which makes the Fibonacci spirals.
-// Every eighth floret lies on the same spiral; shading alternate spirals keeps the swirl
-// visible when a floret is only about a character wide.
+// On a phone the disc is only about 14 characters wide, too few to show the real spirals, so
+// there are few, large seeds, shaded in two broad arms that wind out from the centre.
 function buildSunflower(pl, rng, s) {
-  const rc = rng.uniform(2.15, 2.3), Ro = rng.uniform(4.35, 4.6), hand = rng.random() < 0.5 ? 1 : -1;
+  const rc = rng.uniform(2.35, 2.5), Ro = rng.uniform(4.35, 4.6), hand = rng.random() < 0.5 ? 1 : -1;
   for (const [n, sc, y, tone] of [[17, 1.0, 0.1, 0], [17, 0.94, -0.18, 0.3]]) {
     for (let k = 0; k < n; k++) {
       const phi = (TAU * (k + (tone ? 0.5 : 0))) / n + rng.uniform(-0.05, 0.05), r0 = rc * 0.88;
@@ -665,7 +665,7 @@ function buildSunflower(pl, rng, s) {
         (i) => (tone ? 0.5 : 0.85 + 0.35 * g.U[i]) * (0.7 + 0.3 * smoothstep(0, 0.3, Math.min(g.V[i], 1 - g.V[i]))));
     }
   }
-  const N = 89, fx = new Float64Array(N), fz = new Float64Array(N), fr = rc / Math.sqrt(N);
+  const N = 34, ARMS = 2, TURN = 3.6, fx = new Float64Array(N), fz = new Float64Array(N), fr = rc / Math.sqrt(N);
   for (let k = 0; k < N; k++) {
     const r = rc * Math.sqrt((k + 0.5) / N), a = hand * k * GOLDEN_ANGLE;
     fx[k] = r * Math.cos(a); fz[k] = r * Math.sin(a);
@@ -680,10 +680,13 @@ function buildSunflower(pl, rng, s) {
     out[o] = x; out[o + 2] = z;
     out[o + 1] = 0.3 + 0.55 * Math.sin(Math.PI * Math.min(1, 0.32 + 0.68 * u)) + 0.1 * (1 - nearest(x, z)[1] ** 2);
   }, s);
-  const near = new Float32Array(g.n), arm = new Uint8Array(g.n);
-  for (let i = 0; i < g.n; i++) { const [k, d] = nearest(g.P[i * 3], g.P[i * 3 + 2]); near[i] = d; arm[i] = (k % 8) % 2; }
-  pl.add(g, pl.m('seed'), pl.m('seed2'), (i) => (arm[i] ? 0.95 : 0.1) * (1 - 0.4 * near[i] ** 2),
-    (i) => (arm[i] ? 1.2 : 0.3) * (1 - 0.4 * near[i] ** 3) * (1 - 0.45 * smoothstep(0.88, 1, g.U[i])));   // dark rim against the rays
+  const near = new Float32Array(g.n), arm = new Float32Array(g.n);
+  for (let i = 0; i < g.n; i++) {
+    near[i] = nearest(g.P[i * 3], g.P[i * 3 + 2])[1];
+    arm[i] = smoothstep(-0.35, 0.35, Math.cos(ARMS * (TAU * g.V[i] - hand * TURN * g.U[i])));
+  }
+  pl.add(g, pl.m('seed'), pl.m('seed2'), (i) => arm[i] * (1 - 0.3 * near[i] ** 2),
+    (i) => (0.28 + 1.12 * arm[i]) * (1 - 0.3 * near[i] ** 3) * (1 - 0.45 * smoothstep(0.88, 1, g.U[i])));   // dark rim against the rays
   receptacle(pl, s, rc * 0.95, 0.9);
 }
 
@@ -749,9 +752,12 @@ const MAIN_KINDS = [['daisy', 3.0], ['rose', 2.6], ['tulip', 2.4], ['lily', 2.0]
 // The mix is versioned because a share link only carries a seed: links made before the newer
 // flowers were added (mix 1) still grow the same bouquet.
 export const MIX = 2;
-const MAIN_KINDS_2 = [['daisy', 2.6], ['rose', 2.4], ['tulip', 2.2], ['lily', 1.7], ['hibiscus', 2.0], ['orchid', 1.1]];
-const MAX_OF_KIND = { hibiscus: 3, orchid: 1 };
-const FACES_OUT = { sunflower: [50, 64], orchid: [35, 68], hibiscus: [24, 74] };   // head angles from vertical that suit them
+// weights set by measuring how often each kind ends up in a bouquet: lilies about 60%, bunga
+// raya 40%, orchids 40%, and the three common kinds level with each other
+const MAIN_KINDS_2 = [['daisy', 2.55], ['rose', 1.91], ['tulip', 3.36], ['lily', 0.90], ['hibiscus', 0.48], ['orchid', 0.74]];
+const MAX_OF_KIND = { daisy: 3, rose: 3, tulip: 3, lily: 2, hibiscus: 2, orchid: 1 };
+const CROWNS = ['rose', 'daisy', 'tulip'];   // the kinds that look good from above; every bouquet has one for the top
+const FACES_OUT = { sunflower: [50, 64], orchid: [35, 68], hibiscus: [24, 74], lily: [40, 72] };   // head angles from vertical that suit them
 const SUNFLOWER_CHANCE = 0.3;         // a feature flower: never more than one
 const FILLER_KINDS = [['lavender', 1.0], ['babys', 1.2]];
 // these grow out along their length in the bloom-in instead of opening from the centre
@@ -784,6 +790,7 @@ export class Design {
   constructor(seed, themeName = null, mix = MIX) {
     const rng = new Rng(seed);
     this.seed = seed;
+    this.mix = mix;
     Object.assign(this, ROUND);
     this.theme = rng.choice(THEMES);
     const pool = mix >= 2 ? MAIN_KINDS_2 : MAIN_KINDS, kinds = pool.map((k) => k[0]), weights = pool.map((k) => k[1]);
@@ -791,11 +798,15 @@ export class Design {
     let mains;
     do mains = rng.choices(kinds, weights, rng.randint(...this.COUNTS[0]));
     while (new Set(mains).size < 3 || tooMany(mains));
-    if (mix >= 2 && rng.random() < SUNFLOWER_CHANCE) mains[0] = 'sunflower';
+    if (mix >= 2) {
+      if (rng.random() < SUNFLOWER_CHANCE) mains[0] = 'sunflower';
+      if (!mains.some((k) => CROWNS.includes(k))) mains[mains.length - 1] = rng.choice(CROWNS);
+    }
     mains.sort((a, b) => SIZES[b] - SIZES[a]);
-    // the newer flowers are best seen face on, so one of the others is the crown on top (if there is one)
-    const top = mains.findIndex((k) => !FACES_OUT[k]);
-    mains.unshift(...mains.splice(top, 1));
+    if (mix >= 2) {   // the crown on top is one of the kinds that suit it, not simply the biggest flower
+      const crown = rng.choice(CROWNS.filter((k) => mains.includes(k)));
+      mains.unshift(...mains.splice(mains.indexOf(crown), 1));
+    }
     const fillers = rng.choices(FILLER_KINDS.map((k) => k[0]), FILLER_KINDS.map((k) => k[1]), rng.randint(...this.COUNTS[1]));
 
     this.flowers = [];
@@ -823,7 +834,7 @@ export class Design {
 
   place(rng, kind, maxDeg, factor, crown = false) {
     const size = SIZES[kind] * headScale(kind) * this.HEAD_MUL;
-    const range = FACES_OUT[kind], highest = range ? Math.cos(rad(range[0])) : 1, lowest = Math.cos(rad(range ? range[1] : maxDeg));
+    const range = this.mix >= 2 ? FACES_OUT[kind] : null, highest = range ? Math.cos(rad(range[0])) : 1, lowest = Math.cos(rad(range ? range[1] : maxDeg));
     for (let attempt = 0; attempt < 600; attempt++) {
       let th;
       if (crown) th = rad(rng.uniform(0, 12));
