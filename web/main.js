@@ -647,11 +647,14 @@ const pageZoomed = () => (window.visualViewport?.scale ?? 1) > 1.01;
 window.visualViewport?.addEventListener('resize', () => { canvas.style.touchAction = pageZoomed() ? 'pinch-zoom' : ''; });
 
 // a trackpad pinch arrives as ctrl+wheel with small deltas; a mouse wheel sends about 100 a notch.
-// A pinch that starts by zooming the page back out stays with the page until it ends.
+// A pinch that starts by zooming the page back out stays with the page until it ends. Nothing says
+// when a pinch ends, so a pause does; while still pinching out it has to be a longer one, as a
+// hiccup in the browser would otherwise hand the rest of the pinch to the bouquet.
+const PINCH_GAP = { ms: 250, pageOut: 600 };
 let pinchT = -1e9, pinchPage = false;
 canvas.addEventListener('wheel', (e) => {
   if (e.ctrlKey) {
-    if (e.timeStamp - pinchT > 250) pinchPage = pageZoomed();
+    if (e.timeStamp - pinchT > (pinchPage && e.deltaY > 0 ? PINCH_GAP.pageOut : PINCH_GAP.ms)) pinchPage = pageZoomed();
     pinchT = e.timeStamp;
     if (pinchPage) return;
   }
