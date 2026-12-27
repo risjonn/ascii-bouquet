@@ -95,8 +95,9 @@ export const THEMES = [
     lights: ['#ffffff', '#fffbea'] },
 ];
 
-const PAPERS = ['#c9a27a', '#efb8c2', '#c3b6e8', '#f1e7d3', '#b5cfae', '#bcd0ee'];
-const RIBBONS = ['#ffd166', '#ffffff', '#e63946', '#ff8fab', '#c77dff', '#80ffdb'];
+// gift links store positions in THEMES, PAPERS and RIBBONS, so never reorder them
+export const PAPERS = ['#c9a27a', '#efb8c2', '#c3b6e8', '#f1e7d3', '#b5cfae', '#bcd0ee'];
+export const RIBBONS = ['#ffd166', '#ffffff', '#e63946', '#ff8fab', '#c77dff', '#80ffdb'];
 const GREENS = ['#4caf50', '#5fae55', '#3e8e41', '#6aa84f', '#5a9e57'];
 const LEAVES = ['#5fb760', '#4f9d4a', '#6cbf5a', '#3f8f4f'];
 const CENTRES = ['#ffcf40', '#ffb703', '#f4c430', '#ffd23f'];
@@ -751,6 +752,7 @@ const SIZES = { daisy: 3.5, lily: 4.6, rose: 3.7, tulip: 2.7, lavender: 1.5, bab
 const MAIN_KINDS = [['daisy', 3.0], ['rose', 2.6], ['tulip', 2.4], ['lily', 2.0]];
 // The mix is versioned because a share link only carries a seed: links made before the newer
 // flowers were added (mix 1) still grow the same bouquet.
+// Both are live: their weights, sizes, angles and placement can't change. A new mix is a new number.
 export const MIX = 2;
 // weights set by measuring how often each kind ends up in a bouquet: lilies about 60%, bunga
 // raya 40%, orchids 40%, and the three common kinds level with each other
@@ -814,8 +816,17 @@ export class Design {
     mains.forEach((kind, j) => this.place(rng, kind, this.SPREAD[0], this.SPACING[0], j === 0));
     for (const kind of fillers) this.place(rng, kind, this.SPREAD[1], this.SPACING[1]);
 
+    this.growLeaves(rng);
+    if (themeName) {
+      const t = THEMES.find((x) => x.name === themeName);
+      if (t) this.theme = t;
+    }
+    this.colors = this.makeColors(this.theme, rng);
+  }
+
+  growLeaves(rng, extra = 0) {
     this.leaves = [];
-    const nl = rng.randint(8, 11);
+    const nl = rng.randint(8, 11) + extra;
     for (let j = 0; j < nl; j++) {
       const phi = (TAU * j) / nl + rng.uniform(-0.25, 0.25), r = rng.uniform(...this.LEAF.rad);
       const base = [r * Math.cos(phi), this.RIM_Y - 1.0 + rng.uniform(-0.5, 1.0), r * Math.sin(phi)];
@@ -825,11 +836,6 @@ export class Design {
     }
     this.paper = { ...this.PAPER, lobes: rng.choice([3, 4, 5]), lph: rng.uniform(0, TAU),
       pleats: rng.randint(8, 11), bow: rng.uniform(0, TAU) };
-    if (themeName) {
-      const t = THEMES.find((x) => x.name === themeName);
-      if (t) this.theme = t;
-    }
-    this.colors = this.makeColors(this.theme, rng);
   }
 
   place(rng, kind, maxDeg, factor, crown = false) {
@@ -1054,6 +1060,67 @@ export class Design {
 }
 
 // --------------------------------------------------------------------------
+// a bouquet made from a recipe (gift.js): exactly the flowers that were chosen
+// --------------------------------------------------------------------------
+
+const GIFT_ORDER = ['sunflower', 'lily', 'orchid', 'hibiscus', 'rose', 'daisy', 'tulip', 'babys', 'lavender'];
+const GIFT_TRIES = 260;               // spots each flower tries before taking the roomiest
+const GIFT_ROOM = [0.95, 0.8];        // room enough (share of sizes): main flowers, fillers
+
+function hash(...xs) {
+  let h = 0;
+  for (const x of xs) {
+    h = Math.imul(h ^ (x + 0x9e3779b9), 0x85ebca6b); h ^= h >>> 13;
+    h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
+  }
+  return h >>> 0;
+}
+
+// Random bouquets skip flowers that don't fit; here every one gets a place. Each flower draws from
+// its own random numbers, so changing one count leaves many of the others where they were.
+// Links depend on all of this (gift format 1): a different placement needs a new format version.
+export function giftDesign(recipe) {
+  const { seed, counts } = recipe, d = Object.create(Design.prototype);
+  Object.assign(d, ROUND, { seed, mix: 2, theme: THEMES[recipe.theme], flowers: [] });
+  const list = GIFT_ORDER.flatMap((kind, k) => Array.from({ length: counts[kind] || 0 }, (_, i) => ({ kind, id: [k, i] })));
+  const isMain = (kind) => !FILLER_KINDS.some(([f]) => f === kind);
+  const mains = list.filter((f) => isMain(f.kind)).length;
+  // the top goes to a kind that suits it, or in a bouquet without any, to the least bad one
+  const suits = CROWNS.filter((k) => counts[k]);
+  const top = suits.length ? suits[hash(seed, 99) % suits.length] : mains > 2 ? ['hibiscus', 'lily'].find((k) => counts[k]) : null;
+  if (top) list.unshift(...list.splice(list.findIndex((f) => f.kind === top), 1));
+  // a few flowers are drawn larger, a full bouquet a little smaller
+  d.HEAD_MUL = mains <= 3 ? 1.22 : mains <= 5 ? 1.1 : mains <= 7 ? 1 : 0.95;
+
+  list.forEach(({ kind, id }, j) => {
+    const crown = j === 0 && !!top, main = isMain(kind), rng = new Rng(hash(seed, ...id));
+    const size = SIZES[kind] * headScale(kind) * d.HEAD_MUL, enough = GIFT_ROOM[main ? 0 : 1];
+    const range = crown ? [0, 12] : FACES_OUT[kind] || [0, d.SPREAD[main ? 0 : 1]];
+    const highest = Math.cos(rad(range[0])), lowest = Math.cos(rad(range[1]));
+    let best = null, room = -1;
+    for (let t = 0; t < GIFT_TRIES; t++) {
+      const th = Math.acos(highest - rng.random() * (highest - lowest)), ph = rng.uniform(0, TAU), k = rng.uniform(0.96, 1.04);
+      const u = [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)];
+      let pos = u.map((x, a) => d.DOME_C[a] + x * d.DOME_R[a] * k);
+      if (kind === 'lavender') pos = add(pos, u);
+      let r = enough;
+      for (const f of d.flowers) r = Math.min(r, norm(sub(pos, f.pos)) / (size + f.size));
+      if (r > room) { room = r; best = { th, pos }; }
+    }
+    const rel = sub(best.pos, d.DOME_C).map((x, a) => x / d.DOME_R[a] ** 2);
+    let axis = unit(add(unit(rel), mul(UP, FACES_OUT[kind] && !crown ? 0.1 : 0.35)));
+    axis = unit(add(axis, [rng.gauss(0, 0.08), 0, rng.gauss(0, 0.08)]));
+    d.flowers.push({ kind, size, ...best, axis, twist: rng.uniform(0, TAU), seed: rng.randrange(1 << 30), tone: rng.random() });
+  });
+  d.growLeaves(new Rng(hash(seed, 50)), mains < 5 ? 3 : 0);
+
+  d.colors = d.makeColors(d.theme, new Rng(hash(seed, 51)));
+  const paper = hexc(PAPERS[recipe.paper]), ribbon = hexc(RIBBONS[recipe.ribbon]);
+  Object.assign(d.colors, { paper, paper2: mix(paper, [255, 250, 240], 0.55), ribbon, ribbon2: shade(ribbon, 0.7) });
+  return d;
+}
+
+// --------------------------------------------------------------------------
 // baked ambient occlusion
 // --------------------------------------------------------------------------
 
@@ -1183,9 +1250,10 @@ function coverage(c, s, view, L) {
 }
 
 // view: { cols, rows, aspect, region: {x0, y0, w, h, margin, trim} (cells), tilt (deg), zoom }
-export function buildForView({ seed, view, mix = MIX }) {
+// recipe: a gift's (gift.js), in place of seed and mix
+export function buildForView({ seed, view, mix = MIX, recipe = null }) {
   const t0 = performance.now();
-  const design = new Design(seed, null, mix);
+  const design = recipe ? giftDesign(recipe) : new Design(seed, null, mix);
   // a probe build at a fixed spacing: it fills the AO grid, finds the scale on screen, and
   // tells us how many points a spacing gives
   const probe = design.build(AO_PROBE_SPACING);

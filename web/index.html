@@ -45,6 +45,12 @@
   </p>
   <pre id="debug" class="debug" hidden></pre>
 
+  <!-- on a gift link: the message, then a way to make one back -->
+  <div id="gift" class="gift">
+    <p id="gift-text" class="gift-text" dir="auto"></p>
+    <button type="button" id="gift-own" class="gift-own">make your own</button>
+  </div>
+
   <nav class="bar" aria-label="Bouquet controls">
     <button type="button" id="btn-new" class="bar-btn" aria-label="New bouquet" title="New bouquet (N)">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l1.7 5.1 5.3 1.6-5.3 1.6L12 17l-1.7-5.2L5 10.2l5.3-1.6z"/><path d="M18.5 15.5l.6 1.8 1.9.6-1.9.6-.6 1.9-.6-1.9-1.9-.6 1.9-.6z"/></svg>
@@ -114,14 +120,58 @@
 
     <section class="group">
       <div class="actions">
+        <button type="button" id="act-make" class="act-make">make <small>a bouquet for someone</small></button>
         <button type="button" id="act-video">video <small id="act-video-sub">one turn, loops</small></button>
-        <button type="button" id="act-shot">screenshot <small>png</small></button>
+        <button type="button" id="act-shot">screenshot <small id="act-shot-sub">png</small></button>
         <button type="button" id="act-link"><span id="act-link-label">copy link</span> <small>this bouquet</small></button>
         <button type="button" id="act-fs"><span id="act-fs-label">fullscreen</span> <small>f</small></button>
       </div>
     </section>
 
     <p class="dedication">made for her ♡</p>
+  </aside>
+
+  <aside id="maker" class="panel maker" role="dialog" aria-label="Make a bouquet" aria-hidden="true" tabindex="-1">
+    <div class="grab" id="mk-grab"><span></span></div>
+    <header class="panel-head">
+      <h2>make a bouquet</h2>
+      <button type="button" id="mk-close" class="close" aria-label="Close the bouquet maker">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </header>
+
+    <div class="tabs" role="tablist" aria-label="Make a bouquet">
+      <button type="button" role="tab" id="mk-tab-flowers" aria-controls="mk-flowers">flowers</button>
+      <button type="button" role="tab" id="mk-tab-colours" aria-controls="mk-colours">colours</button>
+      <button type="button" role="tab" id="mk-tab-message" aria-controls="mk-message">message</button>
+    </div>
+
+    <div class="pages">
+      <section id="mk-flowers" role="tabpanel" aria-labelledby="mk-tab-flowers">
+        <p class="lab"><span>flowers</span><span id="mk-mains-n"></span></p>
+        <div class="chips" id="mk-mains"></div>
+        <p class="lab"><span>fillers</span><span id="mk-fillers-n"></span></p>
+        <div class="chips" id="mk-fillers"></div>
+      </section>
+      <section id="mk-colours" role="tabpanel" aria-labelledby="mk-tab-colours">
+        <p class="lab" id="mk-theme-l">theme</p>
+        <div class="themes" id="mk-theme" role="radiogroup" aria-labelledby="mk-theme-l"></div>
+        <p class="lab" id="mk-paper-l">wrap paper</p>
+        <div class="swatches" id="mk-paper" role="radiogroup" aria-labelledby="mk-paper-l"></div>
+        <p class="lab" id="mk-ribbon-l">ribbon</p>
+        <div class="swatches" id="mk-ribbon" role="radiogroup" aria-labelledby="mk-ribbon-l"></div>
+      </section>
+      <section id="mk-message" role="tabpanel" aria-labelledby="mk-tab-message">
+        <p class="lab"><label for="mk-text">message (optional)</label><span id="mk-text-n"></span></p>
+        <textarea id="mk-text" rows="3" dir="auto" enterkeyhint="done" autocomplete="off" aria-describedby="mk-note"></textarea>
+        <p class="note" id="mk-note">your message is part of the link, so anyone with the link can read it</p>
+      </section>
+    </div>
+
+    <div class="foot">
+      <button type="button" id="mk-surprise">surprise me</button>
+      <button type="button" id="mk-send" class="go">send</button>
+    </div>
   </aside>
 </body>
 </html>

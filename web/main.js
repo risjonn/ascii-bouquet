@@ -1,9 +1,11 @@
 // main.js - the page: sizes the character grid to the screen, asks the worker for
 // bouquets, runs the render loop (30 fps, or 24 on slow devices), and wires up the controls.
 
-import { Design, THEMES, Rng, buildForView, DENSITY, MIX } from './builder.js';
+import { Design, THEMES, PAPERS, RIBBONS, Rng, buildForView, giftDesign, DENSITY, MIX } from './builder.js';
 import { Renderer, Painter, fitGeometry, layoutFit, ASPECT, TURN_SECONDS, GROW } from './renderer.js';
 import { makeStars, placeStars, sweptMask, starLevel } from './stars.js';
+import { FLOWERS, MAX_MAINS, MAX_FILLERS, encodeGift, decodeGift, cleanMessage } from './gift.js';
+import { setUpMaker } from './maker.js';
 
 const TAU = Math.PI * 2;
 const TILT_LANDSCAPE = 20;        // bouquet.py's tilt
@@ -30,6 +32,7 @@ const canvas = $('view'), bar = document.querySelector('.bar'), panel = $('panel
 const toastEl = $('toast'), loadingEl = $('loading'), debugEl = $('debug');
 const btn = { new: $('btn-new'), theme: $('btn-theme'), pause: $('btn-pause'), more: $('btn-more'), close: $('btn-close') };
 const tiltInput = $('tilt');
+const makerEl = $('maker'), giftEl = $('gift'), giftText = $('gift-text'), giftOwn = $('gift-own');
 
 const rend = new Renderer();
 const painter = new Painter(canvas);
@@ -38,6 +41,7 @@ const state = {
   // which mix of flowers the seed grows: links from before the mix grew have no v, and keep the old one
   mix: params.has('seed') ? clamp(parseInt(params.get('v'), 10) || 1, 1, MIX) : MIX,
   seed: params.has('seed') ? parseInt(params.get('seed'), 10) >>> 0 : randomSeed(),
+  recipe: null,           // the bouquet someone made (gift.js), or null for a random one from the seed
   paused: false, speedUser: null, tiltUser: null, zoom: 1, fog: true, shadows: true, highlights: true, stars: true,
 };
 // a shared link: ?seed=…&theme=…&r=… (r: how many times the colours were changed, so the
@@ -45,9 +49,20 @@ const state = {
 let firstTheme = params.get('theme');
 let firstRecolor = Math.max(0, parseInt(params.get('r'), 10) || 0);
 let debug = params.has('debug');
+// a gift link: …#g<code>
+const GIFT_HASH = /^#g/;
+let pageHash = location.hash, gifted = false, brokenLink = false;
+if (GIFT_HASH.test(pageHash)) {
+  state.recipe = decodeGift(pageHash.slice(2));
+  if (state.recipe) {
+    gifted = true;
+    document.body.classList.add('gifted');
+    giftText.textContent = state.recipe.message;   // as text, never as HTML: anyone can write a link
+  } else brokenLink = true;
+}
 
 let grid = null;          // character grid in device pixels
-let current = null;       // the bouquet on screen: { cloud, design, seed, geo, ms }
+let current = null;       // the bouquet on screen: { cloud, design, seed, recipe, geo, ms }
 let pending = null;       // a finished bouquet waiting for the old one to fade out
 let dirty = true;
 
@@ -59,7 +74,7 @@ const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
 let reduced = motionQuery.matches;
 // a speed someone set with the slider always wins over the default
 const speed = () => state.speedUser ?? (reduced ? REDUCED_SPEED : 1);
-let fade = 0, fadeTarget = 1;
+let fade = 0, fadeTarget = 1, fadeIn = 0.6;
 let growT0 = null, growFixed = null;   // bloom-in clock for a new bouquet (growFixed: frozen time, for testing)
 const view = { K: 1, cx: 0, cy: 0 }, target = { K: 1, cx: 0, cy: 0 };
 const VIEW_EASE = 0.22;           // how quickly the view follows its target (time constant, s)
@@ -93,17 +108,28 @@ function measureGrid() {
 }
 
 const wide = () => window.matchMedia('(min-width: 900px)').matches;
+const sideways = () => window.matchMedia('(max-width: 899px) and (orientation: landscape) and (max-height: 500px)').matches;
+const isOpen = (el) => el.classList.contains('open');
 
-// the part of the grid the bouquet should fit in: below the notch, above the bar, and on
-// wide screens left of the settings panel when it's open
+// the part of the grid the bouquet should fit in: below the notch, above the bar (and a gift's
+// message, or the maker's sheet), and on wide screens left of the open side panel
 function fitRegion() {
   const g = grid, cs = getComputedStyle(bar);
   const safeL = Math.max(0, parseFloat(cs.paddingLeft) - 10), safeR = Math.max(0, parseFloat(cs.paddingRight) - 10);
   const safeT = Math.max(0, parseFloat(getComputedStyle(toastEl).top) - 16);
-  const top = (safeT + 10) * g.dpr, bottom = (bar.getBoundingClientRect().top - 4) * g.dpr;
+  let floor = bar.getBoundingClientRect().top - 4, side = 0;
+  if (wide() && isOpen(panel)) side = panel.getBoundingClientRect().width;
+  if (isOpen(makerEl)) {   // its resting size, as it may still be sliding in
+    if (wide() || sideways()) side = makerEl.offsetWidth;
+    else floor = Math.min(floor, window.innerHeight - makerEl.offsetHeight - 6);
+  }
+  if (gifted) {
+    if (sideways()) side = giftEl.offsetWidth;
+    else floor = giftEl.getBoundingClientRect().top - 12;
+  }
+  const top = (safeT + 10) * g.dpr, bottom = floor * g.dpr;
   const y0 = (top - g.offY) / g.ch, x0 = (safeL * g.dpr - g.offX) / g.cw;
-  let w = g.cols - x0 - (safeR * g.dpr) / g.cw;
-  if (wide() && panel.classList.contains('open')) w -= (panel.getBoundingClientRect().width * g.dpr) / g.cw;
+  const w = g.cols - x0 - ((side && !wide() ? side : safeR + side) * g.dpr) / g.cw;
   // portrait is width-limited: small side margin, and let the outermost petal and leaf tips
   // go past the edges at the widest angle so the bouquet fills more of the height
   const p = portrait();
@@ -135,18 +161,23 @@ const starLevelNow = (s) => starLevel(s, performance.now() / 1000, !reduced);
 function layoutStars() {
   clearTimeout(starTimer);
   if (!current || !grid) return;
-  if (!state.stars) { painter.setStars([], starLevelNow); dirty = true; return; }
+  if (!state.stars && !gifted) { painter.setStars([], starLevelNow); dirty = true; return; }
   if (starPoolSeed !== current.seed) { starPool = makeStars(current.seed); starPoolSeed = current.seed; }
   // The sky is laid out around the bouquet at 100% zoom and kept until something else changes
   // (not when a zoom rebuilds the cloud either), so zooming never moves a star.
-  const g = grid, region = fitRegion(), key = JSON.stringify([current.seed, g.cols, g.rows, g.aspect, region, tilt()]);
+  const g = grid, region = fitRegion(), key = JSON.stringify([current.seed, current.recipe?.counts, g.cols, g.rows, g.aspect, region, tilt()]);
   if (key !== starMaskKey) {
     starMask = sweptMask(current.cloud, g.cols, g.rows, g.aspect, layoutFit(current.geo, region), tilt());
     starMaskKey = key;
   }
   const mask = starMask;
   const limit = (bar.getBoundingClientRect().top - 20) * g.dpr;   // clear of the bar and the hint just above it
-  painter.setStars(placeStars(starPool, g.cols, g.rows, (x, y) => mask[y * g.cols + x] === 1 || g.offY + (y + 1) * g.ch > limit), starLevelNow);
+  const blocked = [(x, y) => mask[y * g.cols + x] === 1 || g.offY + (y + 1) * g.ch > limit];
+  if (gifted) for (const r of placeGift(mask)) {   // and clear of the message
+    const [x0, x1, y0, y1] = [(r.left - 10) * g.dpr - g.offX, (r.right + 10) * g.dpr - g.offX, (r.top - 8) * g.dpr - g.offY, (r.bottom + 8) * g.dpr - g.offY];
+    blocked.push((x, y) => (x + 1) * g.cw > x0 && x * g.cw < x1 && (y + 1) * g.ch > y0 && y * g.ch < y1);
+  }
+  painter.setStars(state.stars ? placeStars(starPool, g.cols, g.rows, (x, y) => blocked.some((f) => f(x, y))) : [], starLevelNow);
   dirty = true;
 }
 function scheduleStars() { clearTimeout(starTimer); starTimer = setTimeout(layoutStars, 200); }
@@ -193,13 +224,16 @@ function send(req) {
   }
 }
 
-// kind: 'new' (fade to a different bouquet) or 'density' (same bouquet, swapped in place)
-function requestBuild(kind, seed = state.seed) {
-  const id = ++reqId;
+// kind: 'new' (fade to a different bouquet, which blooms in), 'edit' (the flowers in the maker
+// changed: a quick fade) or 'density' (same bouquet, swapped in place)
+function requestBuild(kind, seed = state.recipe?.seed ?? state.seed) {
+  if (kind === 'edit' && (!current || lastReq?.kind === 'new')) kind = 'new';   // it hasn't bloomed yet
+  clearTimeout(editTimer);
+  const id = ++reqId, recipe = kind === 'density' ? current.recipe : state.recipe && { ...state.recipe, counts: { ...state.recipe.counts } };
   lastReq = {
-    id, kind, seed, t0: performance.now(),
+    id, kind, seed, recipe, t0: performance.now(),
     themeName: kind === 'new' ? firstTheme : null, recolor: kind === 'new' ? firstRecolor : 0,
-    msg: { id, seed, mix: kind === 'new' ? state.mix : current.mix, view: { cols: grid.cols, rows: grid.rows, aspect: grid.aspect, region: fitRegion(), tilt: tilt(), zoom: state.zoom } },
+    msg: { id, seed, recipe, mix: kind === 'density' ? current.mix : state.mix, view: { cols: grid.cols, rows: grid.rows, aspect: grid.aspect, region: fitRegion(), tilt: tilt(), zoom: state.zoom } },
   };
   send(lastReq);
   clearTimeout(growingTimer);
@@ -212,19 +246,25 @@ function onBuilt(id, cloud) {
   lastReq = null;
   clearTimeout(growingTimer);
   const ms = Math.round(performance.now() - req.t0);
-  const inPlace = req.kind !== 'new' && current && current.seed === req.seed;
-  let design, recolor = 0;
+  const inPlace = req.kind === 'density' && current && current.seed === req.seed;
+  let design, recolor = 0, recipe = req.recipe;
   const linkTheme = THEMES.find((t) => t.name === req.themeName);
-  if (inPlace) ({ design, recolor } = current);
+  if (inPlace) ({ design, recolor, recipe } = current);
+  else if (recipe) {
+    recipe = withColours(recipe);   // they may have changed while it was building
+    design = giftDesign(recipe);
+  }
   else if (linkTheme && req.recolor > 0) {
     design = new Design(req.seed, null, req.msg.mix);
     design.recolor(recolorRng(req.seed, req.recolor), linkTheme);
     recolor = req.recolor;
   } else design = new Design(req.seed, req.themeName, req.msg.mix);
   if (req.kind === 'new') { firstTheme = null; firstRecolor = 0; }
-  const entry = { cloud, design, recolor, seed: req.seed, mix: req.msg.mix, geo: geometryFor(cloud), ms };
+  const entry = { cloud, design, recolor, seed: req.seed, recipe, mix: req.msg.mix, geo: geometryFor(cloud), ms, edit: req.kind === 'edit' };
   if (inPlace) swapIn(entry, true);
-  else if (!current) swapIn(entry);
+  else if (!current && gifted && document.hidden) {   // opened in the background: bloom when it's looked at
+    document.addEventListener('visibilitychange', () => { if (!current) swapIn(entry); }, { once: true });
+  } else if (!current) swapIn(entry);
   else { pending = entry; fadeTarget = 0; }
   if (debug) console.log(`built ${req.kind}: ${cloud.n} points in ${ms} ms`, cloud.budget, cloud.stats);
 }
@@ -233,21 +273,27 @@ function swapIn(entry, inPlace = false) {
   rend.setCloud(entry.cloud);
   current = entry;
   pending = null;
-  gov.hold(inPlace || reduced ? GOV_HOLD.swap : GROW.total * 1000 + 500);   // don't judge frame times mid-bloom
+  gov.hold(inPlace || entry.edit || reduced ? GOV_HOLD.swap : GROW.total * 1000 + 500);   // don't judge frame times mid-bloom
   frameStats.covered.length = 0;
   if (!inPlace) {
     palPrev = palCur = entry.design.palette(entry.cloud.keys);
     palMix = new Float32Array(palCur.length);
     palT0 = -1e9;
-    // a new bouquet blooms in; with reduced motion it just fades in quickly
-    if (reduced) { growT0 = null; fade = 0; } else { growT0 = performance.now(); fade = 1; rend.startBloom(angle, tilt()); }
+    // a new bouquet blooms in; with reduced motion, or after an edit, it just fades in quickly
+    fadeIn = entry.edit ? 0.3 : 0.6;
+    if (reduced || entry.edit) { growT0 = null; fade = 0; } else { growT0 = performance.now(); fade = 1; rend.startBloom(angle, tilt()); }
     fadeTarget = 1;
     updateTarget(true);
     layoutStars();   // a new bouquet gets its own sky
     loadingEl.classList.add('gone');
+    const bloomMs = reduced ? 300 : GROW.total * 1000;
+    if (gifted) revealGift(bloomMs);
     // the theme name stays up until the bloom is done, so its fade-out doesn't land on the last flowers
-    toast(`~ ${entry.design.theme.name} ~`, reduced ? 1800 : GROW.total * 1000 + 600);
-    if (!hint.scheduled) { hint.scheduled = true; setTimeout(maybeShowHint, reduced ? 700 : GROW.total * 1000 + 300); }   // once it's in
+    else if (brokenLink) toast('this link looks incomplete', 6000);
+    else if (!entry.edit) toast(`~ ${entry.design.theme.name} ~`, reduced ? 1800 : GROW.total * 1000 + 600);
+    else toastEl.classList.remove('show');
+    brokenLink = false;
+    if (!hint.scheduled && !gifted && !isOpen(makerEl)) { hint.scheduled = true; setTimeout(maybeShowHint, reduced ? 700 : GROW.total * 1000 + 300); }   // once it's in
   } else {
     updateTarget(false);
   }
@@ -284,13 +330,23 @@ function checkDensity() {
 // --------------------------------------------------------------------------
 
 function newBouquet() {
+  if (gifted) return;
+  if (isOpen(makerEl)) { surprise(); return; }
+  state.recipe = null;
   state.mix = MIX;
   state.seed = randomSeed();
   requestBuild('new');
 }
 
 function nextTheme() {
-  if (!current) return;
+  if (!current || gifted) return;
+  if (state.recipe) {
+    state.recipe.theme = (state.recipe.theme + 1) % THEMES.length;
+    maker.show(state.recipe);
+    recolour();
+    toast(`~ ${THEMES[state.recipe.theme].name} ~`);
+    return;
+  }
   const now = performance.now();
   const theme = THEMES[(THEMES.indexOf(current.design.theme) + 1) % THEMES.length];
   palPrev = Float32Array.from(palette(now));
@@ -397,7 +453,7 @@ function step(dt, now) {
   }
   // fade out the old bouquet, swap, fade the new one in
   if (fade !== fadeTarget) {
-    const [tin, tout] = reduced ? [0.25, 0.12] : [0.6, 0.3];   // the old bouquet fades out in 0.3 s
+    const [tin, tout] = reduced ? [0.25, 0.12] : [fadeIn, 0.3];   // the old bouquet fades out in 0.3 s
     fade = fadeTarget > fade ? Math.min(fadeTarget, fade + dt / tin) : Math.max(fadeTarget, fade - dt / tout);
     dirty = true;
   }
@@ -621,8 +677,14 @@ for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
 
 window.addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.key === 'Escape') { if (panel.classList.contains('open')) closePanel(true); return; }
+  if (e.key === 'Escape') {
+    if (e.isComposing) return;
+    if (isOpen(panel)) closePanel(true);
+    else if (isOpen(makerEl)) closeMaker(true);
+    return;
+  }
   const tag = e.target.tagName;
+  if (tag === 'TEXTAREA') return;   // writing a message
   if ((tag === 'BUTTON' || tag === 'INPUT') && (e.key === ' ' || e.key === 'Enter')) return;   // let the control have it
   if (tag === 'INPUT' && e.key.startsWith('Arrow')) return;
   const key = e.key.toLowerCase();
@@ -640,7 +702,10 @@ function onTap(el, fn) {
 onTap(btn.new, newBouquet);
 onTap(btn.theme, nextTheme);
 onTap(btn.pause, togglePause);
-onTap(btn.more, () => (panel.classList.contains('open') ? closePanel() : openPanel()));
+onTap(btn.more, () => {
+  if (isOpen(makerEl)) closeMaker();
+  if (isOpen(panel)) closePanel(); else openPanel();
+});
 onTap(btn.close, () => closePanel(true));
 backdrop.addEventListener('click', () => closePanel());
 
@@ -669,28 +734,31 @@ function closePanel(returnFocus = false) {
   updateTarget();
 }
 
-// swipe the sheet down to close it
-const grab = $('grab');
-let sheetDrag = null;
-grab.addEventListener('pointerdown', (e) => {
-  sheetDrag = { id: e.pointerId, y: e.clientY, dy: 0 };
-  grab.setPointerCapture(e.pointerId);
-  panel.classList.add('dragging');
-});
-grab.addEventListener('pointermove', (e) => {
-  if (!sheetDrag || e.pointerId !== sheetDrag.id) return;
-  sheetDrag.dy = Math.max(0, e.clientY - sheetDrag.y);
-  panel.style.transform = `translateY(${sheetDrag.dy}px)`;
-});
-const endSheet = (e) => {
-  if (!sheetDrag || e.pointerId !== sheetDrag.id) return;
-  panel.classList.remove('dragging');
-  panel.style.transform = '';
-  if (sheetDrag.dy > 70) closePanel();
-  sheetDrag = null;
-};
-grab.addEventListener('pointerup', endSheet);
-grab.addEventListener('pointercancel', endSheet);
+// swipe a sheet down to close it
+function swipeToClose(grab, sheet, close) {
+  let sheetDrag = null;
+  grab.addEventListener('pointerdown', (e) => {
+    sheetDrag = { id: e.pointerId, y: e.clientY, dy: 0 };
+    grab.setPointerCapture(e.pointerId);
+    sheet.classList.add('dragging');
+  });
+  grab.addEventListener('pointermove', (e) => {
+    if (!sheetDrag || e.pointerId !== sheetDrag.id) return;
+    sheetDrag.dy = Math.max(0, e.clientY - sheetDrag.y);
+    sheet.style.transform = `translateY(${sheetDrag.dy}px)`;
+  });
+  const endSheet = (e) => {
+    if (!sheetDrag || e.pointerId !== sheetDrag.id) return;
+    sheet.classList.remove('dragging');
+    sheet.style.transform = '';
+    if (sheetDrag.dy > 70) close();
+    sheetDrag = null;
+  };
+  grab.addEventListener('pointerup', endSheet);
+  grab.addEventListener('pointercancel', endSheet);
+}
+swipeToClose($('grab'), panel, () => closePanel());
+swipeToClose($('mk-grab'), makerEl, () => closeMaker());
 
 function bindSlider(id, fmt, apply) {
   const input = $(id), out = $(`out-${id}`);
@@ -732,6 +800,162 @@ for (const id of ['fog', 'shadows', 'highlights']) {
   $(id).addEventListener('change', (e) => { state[id] = e.target.checked; dirty = true; });
 }
 $('stars').addEventListener('change', (e) => { state.stars = e.target.checked; layoutStars(); });
+
+// --------------------------------------------------------------------------
+// make a bouquet for someone (maker.js is the sheet, gift.js the recipe and its link)
+// --------------------------------------------------------------------------
+
+const EDIT_MS = 250;              // a few quick taps on + make one rebuild
+let draft = null, editTimer = 0;  // the draft is kept while the page is open
+
+const maker = setUpMaker(makerEl, {
+  onFlowers: () => { clearTimeout(editTimer); editTimer = setTimeout(() => state.recipe && requestBuild('edit'), EDIT_MS); },
+  onColours: recolour,
+  onMessage: syncExportLabels,
+});
+
+// the flowers of a random bouquet, within the maker's limits, with paper and ribbon of any colour
+function randomRecipe(message = '') {
+  const seed = Math.floor(Math.random() * 2 ** 24), counts = {}, left = { false: MAX_MAINS, true: MAX_FILLERS };
+  const design = new Design(seed, null, MIX), pick = (list) => Math.floor(Math.random() * list.length);
+  for (const { kind } of design.flowers) {
+    const f = FLOWERS.find((x) => x.kind === kind), group = String(!!f.filler);
+    if (left[group] > 0 && (counts[kind] || 0) < f.max) { counts[kind] = (counts[kind] || 0) + 1; left[group]--; }
+  }
+  if (left.false === MAX_MAINS) counts.rose = 1;
+  return { seed, counts, theme: THEMES.indexOf(design.theme), paper: pick(PAPERS), ribbon: pick(RIBBONS), message };
+}
+
+function surprise() {
+  state.recipe = draft = randomRecipe(draft?.message);
+  maker.show(draft);
+  requestBuild('new');
+}
+
+// a recipe with the colours chosen last, if it's the one being made
+function withColours(recipe) {
+  const { seed, theme, paper, ribbon } = state.recipe || {};
+  return seed === recipe.seed ? { ...recipe, theme, paper, ribbon } : recipe;
+}
+
+// colours don't need a rebuild: blend to them, here and in a bouquet that's about to fade in
+function recolour() {
+  for (const entry of [current, pending]) {
+    if (!entry?.recipe || entry.seed !== state.recipe?.seed) continue;
+    entry.recipe = withColours(entry.recipe);
+    entry.design = giftDesign(entry.recipe);
+    if (entry !== current) continue;
+    const now = performance.now();
+    palPrev = Float32Array.from(palette(now));
+    palCur = entry.design.palette(entry.cloud.keys);
+    palT0 = now;
+  }
+  dirty = true;
+}
+
+function openMaker() {
+  if (isOpen(panel)) closePanel();
+  if (gifted) leaveGift();
+  makerEl.classList.add('open');
+  makerEl.setAttribute('aria-hidden', 'false');
+  liftMaker();
+  makerEl.focus({ preventScroll: true });
+  maker.firstTab();
+  gov.hold(GOV_HOLD.panel);
+  updateTarget();
+  if (!draft) surprise();
+  else {
+    maker.show(draft);
+    if (state.recipe !== draft) { state.recipe = draft; requestBuild('new'); }
+    else checkDensity();
+  }
+  syncExportLabels();
+}
+
+function closeMaker(returnFocus = false) {
+  const focused = makerEl.contains(document.activeElement);
+  makerEl.classList.remove('open');
+  makerEl.setAttribute('aria-hidden', 'true');
+  if (returnFocus || focused) btn.more.focus({ preventScroll: true });
+  if (!returnFocus) btn.more.blur();
+  gov.hold(GOV_HOLD.panel);
+  updateTarget();
+  checkDensity();   // the bouquet has more room now
+}
+
+// keep the sheet above the on-screen keyboard, which covers the page without resizing it
+function liftMaker() {
+  if (!isOpen(makerEl) || !window.visualViewport) return;
+  const vv = window.visualViewport, covered = pageZoomed() ? 0 : window.innerHeight - vv.height - vv.offsetTop;
+  makerEl.style.setProperty('--kb', `${covered > 80 ? Math.round(covered) : 0}px`);
+}
+window.visualViewport?.addEventListener('resize', liftMaker);
+window.visualViewport?.addEventListener('scroll', liftMaker);
+
+function giftUrl(recipe) {
+  const u = new URL(location.href);
+  u.search = '';
+  u.hash = `g${encodeGift({ ...recipe, message: cleanMessage(recipe.message) })}`;
+  return u.toString();
+}
+
+let sentTimer = 0;
+async function sendGift() {
+  if (await shareLink(giftUrl(draft), 'a bouquet for you') !== 'copied') return;
+  $('mk-send').textContent = 'link copied';
+  clearTimeout(sentTimer);
+  sentTimer = setTimeout(() => { $('mk-send').textContent = 'send'; }, 2000);
+}
+
+// screenshots and videos are the canvas only
+function syncExportLabels() {
+  const only = !!state.recipe?.message;
+  if (!$('act-video').disabled) $('act-video-sub').textContent = only ? 'bouquet only' : 'one turn, loops';
+  $('act-shot-sub').textContent = only ? 'bouquet only' : 'png';
+}
+
+onTap($('act-make'), openMaker);
+onTap(giftOwn, openMaker);
+onTap($('mk-close'), () => closeMaker(true));
+onTap($('mk-surprise'), surprise);
+onTap($('mk-send'), sendGift);
+
+// --- opening a gift: the bouquet blooms, then the message, then "make your own" ---
+
+let giftTimers = [];
+function revealGift(bloomMs) {
+  const steps = reduced ? [0, 400] : [250, 1700];
+  giftTimers = [giftText, giftOwn].map((el, i) => setTimeout(() => el.classList.add('show'), bloomMs + steps[giftText.textContent ? i : 0]));
+}
+
+// The bouquet is fitted above the message; here the message moves up to sit just below it.
+// Returns the areas that stars should leave clear.
+function placeGift(mask) {
+  giftEl.style.right = wide() && isOpen(panel) ? `${panel.offsetWidth}px` : '';
+  giftText.style.transform = '';
+  if (giftText.textContent && !sideways()) {
+    const row = Math.floor(mask.lastIndexOf(1) / grid.cols) + 1;
+    const up = giftText.getBoundingClientRect().top - (grid.offY + row * grid.ch) / grid.dpr - 22;
+    if (up > 0) giftText.style.transform = `translateY(${-Math.round(up)}px)`;
+  }
+  return [giftText, giftOwn].map((el) => el.getBoundingClientRect()).filter((r) => r.width);
+}
+
+function leaveGift() {
+  gifted = false;
+  giftTimers.forEach(clearTimeout);
+  document.body.classList.remove('gifted');
+  state.recipe = null;
+  // a new history entry, so Back returns to the gift
+  pageHash = '';
+  history.pushState(null, '', location.pathname + location.search);
+}
+function followHash() {
+  if (location.hash === pageHash) return;
+  if (GIFT_HASH.test(location.hash) || GIFT_HASH.test(pageHash)) location.reload();
+}
+window.addEventListener('popstate', followHash);
+window.addEventListener('hashchange', followHash);
 
 // --------------------------------------------------------------------------
 // first-visit hint: "drag to spin", once, just above the bar
@@ -827,6 +1051,7 @@ function screenshot() {
 }
 
 function shareUrl() {
+  if (current.recipe) return giftUrl(state.recipe ?? current.recipe);
   const u = new URL(location.href);
   u.search = '';
   u.searchParams.set('seed', current.seed);
@@ -837,15 +1062,19 @@ function shareUrl() {
   return u.toString();
 }
 
-async function copyLink() {
-  if (!current) return;
-  const url = shareUrl();
+function copyLink() {
+  if (current) shareLink(shareUrl(), 'ASCII Bouquet');
+}
+
+// the share sheet on phones, the clipboard elsewhere; resolves to 'copied' if it was copied
+async function shareLink(url, title) {
   if (coarse() && navigator.share) {
-    try { await navigator.share({ title: 'ASCII Bouquet', url }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    try { await navigator.share({ title, url }); return 'shared'; } catch (e) { if (e.name === 'AbortError') return 'cancelled'; }
   }
   try {
     await navigator.clipboard.writeText(url);
     toast('link copied');
+    return 'copied';
   } catch {
     // no async clipboard (e.g. not a secure context): the old way
     const ta = Object.assign(document.createElement('textarea'), { value: url, readOnly: true });
@@ -854,8 +1083,9 @@ async function copyLink() {
     ta.select();
     const ok = document.execCommand && document.execCommand('copy');
     ta.remove();
-    if (ok) toast('link copied');
-    else window.prompt('Copy this link', url);
+    if (ok) { toast('link copied'); return 'copied'; }
+    window.prompt('Copy this link', url);
+    return 'shown';
   }
 }
 
@@ -919,7 +1149,7 @@ async function exportVideo() {
   job.fill.style.width = '0%';
   showJob('preparing video…');
   const started = performance.now();
-  const { seed, design, mix } = current;
+  const { seed, design, mix, recipe } = current;
   try {
     const ex = await import('./export.js');
     const path = await ex.supportedPath();
@@ -927,7 +1157,7 @@ async function exportVideo() {
     if (path === 'mediarecorder') showJob('preparing video…', 'This browser has no WebCodecs, so the video is recorded in real time and may stutter.');
     const view = ex.videoView();
     const vt = state.tiltUser ?? TILT_PORTRAIT;    // the video is portrait
-    const cloud = await buildForVideo({ seed, mix, view: { cols: view.cols, rows: view.rows, aspect: view.aspect, region: view.region, tilt: vt, zoom: state.zoom } }, ac.signal);
+    const cloud = await buildForVideo({ seed, mix, recipe, view: { cols: view.cols, rows: view.rows, aspect: view.aspect, region: view.region, tilt: vt, zoom: state.zoom } }, ac.signal);
     // one full turn at the speed chosen with the slider; reduced motion doesn't slow the video
     const seconds = TURN_SECONDS / clamp(state.speedUser || 1, 0.5, 2);
     const run = path === 'webcodecs' ? ex.encodeLoop : ex.recordLoop;
@@ -993,6 +1223,7 @@ painter.configure(grid);
 rend.setGrid(grid.cols, grid.rows);
 syncTiltSlider();
 syncSpeedSlider();
+syncExportLabels();
 spinVel = (speed() * TAU) / TURN_SECONDS;   // start at full speed, or slowly with reduced motion
 gov.hold(GOV_HOLD.start);
 requestBuild('new');
@@ -1007,7 +1238,7 @@ window.bouquet = {
     points: current?.cloud.n ?? 0, covered: median(frameStats.covered), budget: current?.cloud.budget,
     grid: grid && { cols: grid.cols, rows: grid.rows, cw: grid.cw, ch: grid.ch, cellCss: grid.cw / grid.dpr, dpr: grid.dpr },
     ink: painter.ink, weight: painter.weight, tilt: tilt(), events: gov.events.slice(),
-    buildMs: current?.ms, theme: current?.design.theme.name, seed: current?.seed, ready: !!current && fade >= 1,
+    buildMs: current?.ms, theme: current?.design.theme.name, seed: current?.seed, recipe: current?.recipe, ready: !!current && fade >= 1,
   }),
   setAngle: (a) => { angle = a; dirty = true; },
   starCells: () => painter.stars.map((s) => [s.cx, s.cy, s.char]),   // testing: where the stars are

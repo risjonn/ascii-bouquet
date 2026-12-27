@@ -23,6 +23,8 @@ const FILES = [
   'build-worker.js',
   'export.js',
   'stars.js',
+  'gift.js',
+  'maker.js',
   'vendor/mp4-muxer.js',
   'manifest.json',
   'icons/icon-192.png',

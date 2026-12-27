@@ -87,8 +87,10 @@ Recording uses the exact same renderer, then draws the characters into images wi
 
 ## Web version
 
-[`web/`](web/) is the same bouquet for the browser: plain HTML, CSS and JavaScript modules with no build step, made for phones first. It has the round bouquet only, plus three flowers of its own (bunga raya, sunflowers and moth orchids), drag to turn it, pinch or scroll to zoom (double-tap resets), and can save a screenshot, export one full turn as a looping MP4, share a link to the exact bouquet, and install as an app that works offline.
+[`web/`](web/) is the same bouquet for the browser: plain HTML, CSS and JavaScript modules with no build step, made for phones first. It has the round bouquet only, plus three flowers of its own (bunga raya, sunflowers and moth orchids), drag to turn it, pinch or scroll to zoom (double-tap resets), and can save a screenshot, export one full turn as a looping MP4, share a link to the exact bouquet, make a bouquet for someone, and install as an app that works offline.
 
+- Make a bouquet for someone: More → make. Pick the flowers, the colours and an optional message, then send the link. Whoever opens it sees the bouquet bloom, then the message. Everything is inside the link itself, after the `#`; nothing is stored anywhere. The message is encoded, not encrypted, so anyone with the link can read it.
+- Links that are already out there must keep working, so the flower mixes (`v` in [`builder.js`](web/builder.js)), the gift format ([`gift.js`](web/gift.js)) and its flower placement (`giftDesign`) are frozen: to change one, add a new version.
 - Run it locally: `python -m http.server` in this folder, then open `http://localhost:8000/web/`.
 - Deploying: every push to `main` deploys automatically to GitHub Pages through [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml). It publishes only `index.html` (which redirects to `web/`) and `web/`, and stamps the commit's short SHA into the service worker, so installed copies update on their own. In the repository's Settings → Pages, Source must be set to **GitHub Actions**.
 - Running locally, the service worker fetches from the network first, so edits show up on a normal reload.
