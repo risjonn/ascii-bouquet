@@ -161,7 +161,7 @@ Gift links and share links must keep opening the same bouquet, so their formats 
 - where a gift's flowers are placed (`giftDesign` in [`builder.js`](web/builder.js));
 - the flower mixes behind share links (the `v` in the link, also in `builder.js`).
 
-To change any of these, add a new version next to the old one.
+To change any of these, add a new version next to the old one. Gift links have two so far: `g1`, which keeps its own placement (`giftDesign1`), and `g2`, which new gifts use (`giftDesign2`).
 
 ## Credits and licence
 

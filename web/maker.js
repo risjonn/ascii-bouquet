@@ -50,7 +50,7 @@ export function setUpMaker(root, { onFlowers, onColours, onMessage }) {
       el.classList.toggle('has', n > 0);
       // aria-disabled rather than disabled, so the button doesn't lose keyboard focus at a limit
       less.setAttribute('aria-disabled', String(n === 0 || (!f.filler && mains === 1)));   // a bouquet needs one flower
-      more.setAttribute('aria-disabled', String(n >= f.max || (f.filler ? fillers >= MAX_FILLERS : mains >= MAX_MAINS)));
+      more.setAttribute('aria-disabled', String(f.filler ? fillers >= MAX_FILLERS : mains >= MAX_MAINS));
     }
   }
 

@@ -4,7 +4,7 @@
 import { Design, THEMES, PAPERS, RIBBONS, Rng, buildForView, giftDesign, DENSITY, MIX } from './builder.js';
 import { Renderer, Painter, fitGeometry, layoutFit, ASPECT, TURN_SECONDS, GROW } from './renderer.js';
 import { makeStars, placeStars, sweptMask, starLevel } from './stars.js';
-import { FLOWERS, MAX_MAINS, MAX_FILLERS, encodeGift, decodeGift, cleanMessage } from './gift.js';
+import { FLOWERS, MAX_MAINS, MAX_FILLERS, GIFT_VERSION, encodeGift, decodeGift, cleanMessage } from './gift.js';
 import { setUpMaker } from './maker.js';
 
 const TAU = Math.PI * 2;
@@ -196,11 +196,11 @@ function updateTarget(snap = false, ease = VIEW_EASE) {
   viewEase = ease;
   if (snap) Object.assign(view, target);
   dirty = true;
-  scheduleStars();   // the bouquet moved or resized: keep the stars clear of it
+  scheduleStars();   // the bouquet moved or resized: the sky is laid out around it
 }
 
 // --------------------------------------------------------------------------
-// starfield (stars.js): in the painter's background, outside the bouquet's sweep and the bar
+// starfield (stars.js): in the painter's background, behind the bouquet and clear of the bar
 // --------------------------------------------------------------------------
 
 let starPool = null, starPoolSeed = null, starMask = null, starMaskKey = '', starTimer = 0, starT = 0;
@@ -221,12 +221,12 @@ function layoutStars() {
   }
   const mask = starMask;
   const limit = (bar.getBoundingClientRect().top - 20) * g.dpr;   // clear of the bar and the hint just above it
-  const blocked = [(x, y) => mask[y * g.cols + x] === 1 || g.offY + (y + 1) * g.ch > limit];
+  const blocked = [(x, y) => g.offY + (y + 1) * g.ch > limit];
   if (gifted) for (const r of placeGift(mask)) {   // and clear of the message
     const [x0, x1, y0, y1] = [(r.left - 10) * g.dpr - g.offX, (r.right + 10) * g.dpr - g.offX, (r.top - 8) * g.dpr - g.offY, (r.bottom + 8) * g.dpr - g.offY];
     blocked.push((x, y) => (x + 1) * g.cw > x0 && x * g.cw < x1 && (y + 1) * g.ch > y0 && y * g.ch < y1);
   }
-  painter.setStars(state.stars ? placeStars(starPool, g.cols, g.rows, (x, y) => blocked.some((f) => f(x, y))) : [], starLevelNow);
+  painter.setStars(state.stars ? placeStars(starPool, g.cols, g.rows, (x, y) => blocked.some((f) => f(x, y)), 1, (x, y) => mask[y * g.cols + x] === 1) : [], starLevelNow);
   dirty = true;
 }
 const starGeo = (k = grid.aspect / grid.star.aspect) => ({ ...current.geo, y0: current.geo.y0 * k, y1: current.geo.y1 * k });
@@ -1024,7 +1024,7 @@ const maker = setUpMaker(makerEl, {
   onMessage: syncExportLabels,
 });
 
-// the flowers of a random bouquet, within the maker's limits, with paper and ribbon of any colour
+// the flowers of a random bouquet, within the maker's limits and at most `max` of a kind, with paper and ribbon of any colour
 function randomRecipe(message = '') {
   const seed = Math.floor(Math.random() * 2 ** 24), counts = {}, left = { false: MAX_MAINS, true: MAX_FILLERS };
   const design = new Design(seed, null, MIX), pick = (list) => Math.floor(Math.random() * list.length);
@@ -1033,7 +1033,7 @@ function randomRecipe(message = '') {
     if (left[group] > 0 && (counts[kind] || 0) < f.max) { counts[kind] = (counts[kind] || 0) + 1; left[group]--; }
   }
   if (left.false === MAX_MAINS) counts.rose = 1;
-  return { seed, counts, theme: THEMES.indexOf(design.theme), paper: pick(PAPERS), ribbon: pick(RIBBONS), message };
+  return { v: GIFT_VERSION, seed, counts, theme: THEMES.indexOf(design.theme), paper: pick(PAPERS), ribbon: pick(RIBBONS), message };
 }
 
 function surprise() {

@@ -1076,14 +1076,20 @@ function hash(...xs) {
   return h >>> 0;
 }
 
+// recipe.v is the gift link format it came from, which decides how the flowers are placed. Links
+// depend on all of both versions: a different placement needs a new format version.
+export const giftDesign = (recipe) => (recipe.v === 1 ? giftDesign1(recipe) : giftDesign2(recipe));
+
+const isMain = (kind) => !FILLER_KINDS.some(([f]) => f === kind);
+const chosenFlowers = (counts) => GIFT_ORDER.flatMap((kind, k) => Array.from({ length: counts[kind] || 0 }, (_, i) => ({ kind, id: [k, i] })));
+
+// Format 1, for links already sent: each flower takes a roomy spot in turn. Nothing here may change.
 // Random bouquets skip flowers that don't fit; here every one gets a place. Each flower draws from
 // its own random numbers, so changing one count leaves many of the others where they were.
-// Links depend on all of this (gift format 1): a different placement needs a new format version.
-export function giftDesign(recipe) {
+function giftDesign1(recipe) {
   const { seed, counts } = recipe, d = Object.create(Design.prototype);
   Object.assign(d, ROUND, { seed, mix: 2, theme: THEMES[recipe.theme], flowers: [] });
-  const list = GIFT_ORDER.flatMap((kind, k) => Array.from({ length: counts[kind] || 0 }, (_, i) => ({ kind, id: [k, i] })));
-  const isMain = (kind) => !FILLER_KINDS.some(([f]) => f === kind);
+  const list = chosenFlowers(counts);
   const mains = list.filter((f) => isMain(f.kind)).length;
   // the top goes to a kind that suits it, or in a bouquet without any, to the least bad one
   const suits = CROWNS.filter((k) => counts[k]);
@@ -1112,12 +1118,146 @@ export function giftDesign(recipe) {
     axis = unit(add(axis, [rng.gauss(0, 0.08), 0, rng.gauss(0, 0.08)]));
     d.flowers.push({ kind, size, ...best, axis, twist: rng.uniform(0, TAU), seed: rng.randrange(1 << 30), tone: rng.random() });
   });
+  return finishGift(d, recipe, mains);
+}
+
+// leaves and colours, the same in both formats
+function finishGift(d, recipe, mains) {
+  const { seed } = recipe;
   d.growLeaves(new Rng(hash(seed, 50)), mains < 5 ? 3 : 0);
 
   d.colors = d.makeColors(d.theme, new Rng(hash(seed, 51)));
   const paper = hexc(PAPERS[recipe.paper]), ribbon = hexc(RIBBONS[recipe.ribbon]);
   Object.assign(d.colors, { paper, paper2: mix(paper, [255, 250, 240], 0.55), ribbon, ribbon2: shade(ribbon, 0.7) });
   return d;
+}
+
+// Format 2: the spots are planned over the whole dome first, then the flowers are dealt out to them.
+const GOLDEN = (Math.sqrt(5) - 1) / 2;
+const LEAN_OUT = { sunflower: 52, orchid: 48, lily: 46, hibiscus: 38 };   // the least these tilt from vertical, however high they sit
+const SIDES = [47, 76];               // head angles of the spots around a flower on top
+const OPEN_DOME = [20, 74];           // and with no flower on top
+const FILLER_BAND = [34, 80];
+
+// where a head sits: th from vertical, ph around the turn
+function domeSpot(d, th, ph, k = 1) {
+  const u = [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)];
+  return { th, ph, k, u, pos: u.map((x, a) => d.DOME_C[a] + x * d.DOME_R[a] * k) };
+}
+
+// n spots on a Fibonacci lattice: evenly spaced around the turn, with golden-ratio steps
+// between their heights, so neighbours alternate high and low. A little jitter hides the pattern.
+function latticeSpots(d, rng, n, [from, to]) {
+  const turn = rng.uniform(0, TAU), shift = rng.random(), hi = Math.cos(rad(from)), lo = Math.cos(rad(to));
+  const step = Array.from({ length: n }, (_, i) => (shift + i * GOLDEN) % 1);
+  const order = step.map((_, i) => i).sort((a, b) => step[a] - step[b]);
+  return step.map((_, i) => {
+    const th = Math.acos(hi - ((order.indexOf(i) + 0.5) / n) * (hi - lo)) + rad(rng.uniform(-2.5, 2.5));
+    return domeSpot(d, th, turn + (TAU * (i + rng.uniform(-0.12, 0.12))) / n, rng.uniform(0.97, 1.03));
+  });
+}
+
+// the roomiest of a few lattices: the one whose closest pair, or closest approach to what's there, is widest
+function roomiest(d, rng, n, band, tries, taken) {
+  let best = [], room = -1;
+  for (let t = 0; t < tries; t++) {
+    const spots = latticeSpots(d, rng, n, band);
+    let r = Infinity;
+    spots.forEach((a, i) => {
+      for (let j = 0; j < i; j++) r = Math.min(r, norm(sub(a.pos, spots[j].pos)));
+      for (const f of taken) r = Math.min(r, norm(sub(a.pos, f.pos)));
+    });
+    if (r > room) { room = r; best = spots; }
+  }
+  return best;
+}
+
+// Deal the flowers out to the spots: each at a height that suits it, big ones apart and the same
+// kind apart. Starts shuffled, then swaps pairs for as long as that helps.
+function dealSpots(rng, list, spots) {
+  const at = spots.slice();
+  for (let i = at.length - 1; i > 0; i--) { const j = rng.randrange(i + 1); [at[i], at[j]] = [at[j], at[i]]; }
+  const cost = () => {
+    let c = 0;
+    list.forEach(({ kind }, i) => {
+      const [lo, hi] = FACES_OUT[kind] || [0, 90], deg = (at[i].th * 180) / Math.PI;
+      c += (Math.max(0, lo - deg, deg - hi) / 10) ** 2;
+      for (let j = 0; j < i; j++) {
+        const gap = norm(sub(at[i].pos, at[j].pos)), sizes = SIZES[kind] * headScale(kind) + SIZES[list[j].kind] * headScale(list[j].kind);
+        c += (sizes / gap) ** 2 * (list[j].kind === kind ? 1.6 : 1);
+      }
+    });
+    return c;
+  };
+  for (let now = cost(), better = true; better;) {
+    better = false;
+    for (let i = 0; i < at.length; i++) for (let j = 0; j < i; j++) {
+      [at[i], at[j]] = [at[j], at[i]];
+      const c = cost();
+      if (c < now - 1e-9) { now = c; better = true; } else [at[i], at[j]] = [at[j], at[i]];
+    }
+  }
+  return at;
+}
+
+// Nudge the dealt flowers off their neighbours, in ever smaller steps. Each keeps to its own part of
+// the turn (drift: how far it may go, as a share of the step between spots), so the balance stays.
+const ELBOW_ROOM = 0.9;               // as a share of two heads' sizes
+function settle(d, heads, fixed, drift, [from, to]) {
+  const reach = (drift * TAU) / heads.length, all = [...fixed, ...heads];
+  const cost = (h, spot) => {
+    const [lo, hi] = FACES_OUT[h.kind] || [from, to], deg = (spot.th * 180) / Math.PI;
+    let c = (Math.max(0, lo - deg, deg - hi) / 30) ** 2;
+    for (const o of all) if (o !== h) c += Math.max(0, ELBOW_ROOM - norm(sub(spot.pos, o.spot.pos)) / (h.size + o.size)) ** 2;
+    return c;
+  };
+  for (const h of heads) h.home = h.spot.ph;
+  for (let round = 0; round < 48; round++) {
+    const step = rad(8 * 0.93 ** round);
+    for (const h of heads) {
+      let best = h.spot, least = cost(h, best);
+      for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const th = clamp(h.spot.th + a * step, rad(from), rad(to)), ph = clamp(h.spot.ph + b * step, h.home - reach, h.home + reach);
+        const spot = domeSpot(d, th, ph, h.spot.k), c = cost(h, spot);
+        if (c < least - 1e-9) { least = c; best = spot; }
+      }
+      h.spot = best;
+    }
+  }
+}
+
+function giftDesign2(recipe) {
+  const { seed, counts } = recipe, d = Object.create(Design.prototype), plan = new Rng(hash(seed, 60));
+  Object.assign(d, ROUND, { seed, mix: 2, theme: THEMES[recipe.theme], flowers: [] });
+  const list = chosenFlowers(counts), mains = list.filter((f) => isMain(f.kind)), fillers = list.filter((f) => !isMain(f.kind));
+  // the top goes to a kind that suits it, or to an only flower; without one, the spots start a little way down instead
+  const suits = CROWNS.filter((k) => counts[k]), crown = suits.length ? suits[hash(seed, 99) % suits.length] : mains.length === 1 ? mains[0].kind : null;
+  if (crown) mains.unshift(...mains.splice(mains.findIndex((f) => f.kind === crown), 1));
+  // a few flowers are drawn larger, a full bouquet a little smaller, and more so if they're all big ones
+  const n = mains.length, big = mains.reduce((a, f) => a + SIZES[f.kind] ** 2, 0) / (9 * 3.8 ** 2);
+  d.HEAD_MUL = (n <= 3 ? 1.22 : n <= 5 ? 1.1 : n <= 7 ? 1 : 0.95) * Math.min(1, big ** -0.2);
+
+  const heads = (part, spots) => part.map((f, i) => ({ ...f, spot: spots[i], pos: spots[i].pos, size: SIZES[f.kind] * headScale(f.kind) * d.HEAD_MUL }));
+  const top = crown ? heads([mains[0]], [domeSpot(d, rad(plan.uniform(0, 8)), plan.uniform(0, TAU))]) : [];
+  const around = mains.slice(top.length), band = crown ? SIDES : OPEN_DOME;
+  const sides = heads(around, dealSpots(plan, around, roomiest(d, plan, around.length, band, 12, top)));
+  settle(d, sides, top, 0.3, crown ? [40, 78] : [14, 76]);
+  // the fillers have an even ring of their own, turned to where it best fits between the others
+  const placed = [...top, ...sides].map((h) => ({ ...h, pos: h.spot.pos }));
+  const small = heads(fillers, roomiest(d, plan, fillers.length, FILLER_BAND, 80, placed));
+  settle(d, small, placed, 0.45, [15, 82]);
+
+  for (const { kind, id, size, spot: { th, ph, u, pos } } of [...placed, ...small]) {
+    const rng = new Rng(hash(seed, ...id));
+    const rel = sub(pos, d.DOME_C).map((x, a) => x / d.DOME_R[a] ** 2);
+    let axis = unit(add(unit(rel), mul(UP, FACES_OUT[kind] ? 0.1 : 0.35)));
+    axis = unit(add(axis, [rng.gauss(0, 0.08), 0, rng.gauss(0, 0.08)]));
+    // a side flower high on the dome would only show its rim: turn its face outward
+    const lean = rad(LEAN_OUT[kind] || 0);
+    if (Math.acos(clamp(axis[1])) < lean) axis = [Math.sin(lean) * Math.cos(ph), Math.cos(lean), Math.sin(lean) * Math.sin(ph)];
+    d.flowers.push({ kind, size, th, pos: kind === 'lavender' ? add(pos, u) : pos, axis, twist: rng.uniform(0, TAU), seed: rng.randrange(1 << 30), tone: rng.random() });
+  }
+  return finishGift(d, recipe, n);
 }
 
 // --------------------------------------------------------------------------

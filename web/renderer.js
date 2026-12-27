@@ -346,7 +346,7 @@ export class Painter {
     if (sameSize) {   // only the characters changed
       this.base.set(this.grad);
       this.stars = [];
-      this.starCell = null;
+      this.rowFrom = this.rowTo = undefined;
       this.buildAtlas();
       this.prev = null;
       this.pix.set(this.base);
@@ -369,7 +369,7 @@ export class Painter {
     }
     this.grad = this.base.slice();   // the plain gradient, to redraw the background from
     this.stars = [];
-    this.starCell = null;
+    this.rowFrom = this.rowTo = undefined;
     this.buildAtlas();
     this.prev = null;
     this.pix.set(this.base);
@@ -383,15 +383,37 @@ export class Painter {
   setStars(stars, level) {
     this.base.set(this.grad);
     this.stars = stars;
-    this.starCell = stars.length ? new Uint8Array(this.cols * this.rows) : null;
     for (const s of stars) {
       s.cells = this.cellsUnder(s);
-      for (const ci of s.cells) this.starCell[ci] = 1;
+      s.hidden = false;
       const L = level(s);
       s.key = this.starKey(L);
       this.drawStar(s, L);
     }
     this.prev = { x0: 0, y0: 0, x1: this.cols, y1: this.rows };   // the next paint redraws everything
+  }
+
+  // Hide the stars the bouquet is in front of: any in a row of characters between its first and
+  // last, so none shine through the gaps between flowers.
+  hideStars(rend) {
+    const { W, pix, base, grad } = this, { cw, ch, offX, offY } = this.star, box = rend.box, cols = this.cols;
+    const from = (this.rowFrom ??= new Int32Array(this.rows)).fill(cols), to = (this.rowTo ??= new Int32Array(this.rows)).fill(-1);
+    if (box) {
+      for (let y = box.y0; y < box.y1; y++) {
+        let a = box.x0, b = box.x1 - 1;
+        while (a <= b && !rend.glyph[y * cols + a]) a++;
+        while (b >= a && !rend.glyph[y * cols + b]) b--;
+        if (a <= b) { from[y] = a; to[y] = b; }
+      }
+    }
+    for (const s of this.stars) {
+      const hidden = s.cells.some((ci) => { const y = (ci / cols) | 0, x = ci - y * cols; return x >= from[y] && x <= to[y]; });
+      s.changed = hidden !== s.hidden;
+      s.hidden = hidden;
+      if (!hidden && !s.changed) continue;
+      const X = offX + s.cx * cw, Y = offY + s.cy * ch, look = hidden ? grad : base;
+      for (let y = Y; y < Y + ch; y++) pix.set(look.subarray(y * W + X, y * W + X + cw), y * W + X);
+    }
   }
 
   // the characters a star shares pixels with
@@ -420,9 +442,9 @@ export class Painter {
     }
   }
 
-  // redraw stars whose brightness or character changed; cells the bouquet covers right now
+  // redraw stars whose brightness or character changed; ones the bouquet hides right now
   // only update the background (the next paint shows them when uncovered)
-  twinkle(level, rend) {
+  twinkle(level) {
     const { W, pix, base } = this, { cw, ch, offX, offY } = this.star;
     for (const s of this.stars) {
       if (!s.tw && !s.sp) continue;
@@ -430,7 +452,7 @@ export class Painter {
       if (key === s.key) continue;
       s.key = key;
       this.drawStar(s, L);
-      if (rend && rend.glyph && s.cells.some((ci) => rend.glyph[ci])) continue;
+      if (s.hidden) continue;
       const X = offX + s.cx * cw, Y = offY + s.cy * ch;
       for (let y = Y; y < Y + ch; y++) pix.set(base.subarray(y * W + X, y * W + X + cw), y * W + X);
       this.ctx.putImageData(this.img, 0, 0, X, Y, cw, ch);
@@ -493,9 +515,10 @@ export class Painter {
       : box || prev;
     const px0 = offX + u.x0 * cw, px1 = offX + u.x1 * cw, py0 = offY + u.y0 * ch, py1 = offY + u.y1 * ch;
     for (let y = py0; y < py1; y++) pix.set(base.subarray(y * W + px0, y * W + px1), y * W + px0);
+    if (this.stars.length) this.hideStars(rend);
 
     if (box) {
-      const cols = rend.w, glyph = rend.glyph, rgb = rend.rgb, glyphs = this.glyphs, starCell = this.starCell;
+      const cols = rend.w, glyph = rend.glyph, rgb = rend.rgb, glyphs = this.glyphs;
       for (let cy = box.y0; cy < box.y1; cy++) {
         for (let cx = box.x0; cx < box.x1; cx++) {
           const ci = cy * cols + cx, gi = glyph[ci];
@@ -503,12 +526,6 @@ export class Painter {
           const G = glyphs[gi], a = G.a;
           const r = rgb[ci * 3], g = rgb[ci * 3 + 1], b = rgb[ci * 3 + 2];
           const X = offX + cx * cw, Y = offY + cy * ch;
-          if (starCell !== null && starCell[ci]) {   // a star behind this cell: the bouquet hides it
-            for (let py = 0; py < ch; py++) {
-              const yy = Y + py;
-              pix.fill((0xff000000 | (bgB[yy] << 16) | (bgG[yy] << 8) | bgR[yy]) >>> 0, yy * W + X, yy * W + X + cw);
-            }
-          }
           for (let py = G.r0; py < G.r1; py++) {
             const yy = Y + py, br = bgR[yy], bgc = bgG[yy], bb = bgB[yy];
             const row = yy * W + X, mrow = py * cw;
@@ -526,6 +543,9 @@ export class Painter {
       }
     }
     this.ctx.putImageData(this.img, 0, 0, px0, py0, px1 - px0, py1 - py0);
+    // a star that just came or went may reach outside that area
+    const g = this.star;
+    for (const s of this.stars) if (s.changed) this.ctx.putImageData(this.img, 0, 0, g.offX + s.cx * g.cw, g.offY + s.cy * g.ch, g.cw, g.ch);
     this.prev = box;
   }
 }

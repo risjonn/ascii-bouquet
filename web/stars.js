@@ -2,7 +2,7 @@
 //
 // Each bouquet seed gets its own pool of stars, placed in screen fractions, so the same seed
 // gives the same sky on any screen and it reflows on resize. Stars are placed on the character
-// grid outside the area the bouquet sweeps over a turn, and kept dim. A few twinkle (slowly
+// grid and kept dim; the painter hides the ones the bouquet is in front of. A few twinkle (slowly
 // brighten and dim) and the odd one sparkles; with reduced motion they stay still.
 
 import { Rng } from './builder.js';
@@ -51,15 +51,18 @@ export function sweptMask(cloud, cols, rows, aspect, fit, tiltDeg) {
   return mask;
 }
 
-// Stars for a grid: about DENSITY per cell, skipping blocked cells (the bouquet's sweep, the bar).
-export function placeStars(pool, cols, rows, blocked, density = 1) {
+// Stars for a grid: about DENSITY per cell, skipping blocked cells (the bar, a message). Stars in
+// cells that are `behind` the bouquet (its sweep) come on top of that number, as thick as the rest.
+export function placeStars(pool, cols, rows, blocked, density = 1, behind = () => false) {
   const want = Math.round(cols * rows * DENSITY * density), taken = new Set(), out = [];
+  let open = 0;
   for (const s of pool) {
-    if (out.length >= want) break;
+    if (open >= want) break;
     const cx = Math.min(cols - 1, Math.floor(s.x * cols)), cy = Math.min(rows - 1, Math.floor(s.y * rows));
     const ci = cy * cols + cx;
     if (blocked(cx, cy) || taken.has(ci)) continue;
     taken.add(ci);
+    if (!behind(cx, cy)) open++;
     out.push({ ...s, cx, cy, ci, key: -1 });
   }
   return out;

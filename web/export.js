@@ -77,7 +77,7 @@ function setup(job, canvas) {
   const loop = job.seconds;
   if (job.starPool) {
     const mask = sweptMask(job.cloud, v.cols, v.rows, v.aspect, layoutFit(geo, v.region), job.tilt);
-    painter.setStars(placeStars(job.starPool, v.cols, v.rows, (x, y) => mask[y * v.cols + x] === 1), (s) => starLevel(s, 0, true, loop));
+    painter.setStars(placeStars(job.starPool, v.cols, v.rows, () => false, 1, (x, y) => mask[y * v.cols + x] === 1), (s) => starLevel(s, 0, true, loop));
   }
   const draw = (i, n) => {
     rend.frame({ angle: (TAU * i) / n, tilt: job.tilt, ...fit, aspect: v.aspect, palette: job.palette, fog: job.fog, ao: job.ao, spec: job.spec, fade: 1 });
