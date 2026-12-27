@@ -1,6 +1,6 @@
 # ASCII Bouquet
 
-### [Open it in your browser: risjonn.github.io/ascii-bouquet](https://risjonn.github.io/ascii-bouquet/)
+### [Open it in your browser: risjonn.github.io/ascii-bouquet](https://risjonn.github.io/ascii-bouquet/web/)
 
 <img src="docs/demo.gif" width="300" alt="The web version on a phone: a 3D bouquet drawn in coloured ASCII characters turns once, then blooms again">
 
@@ -165,6 +165,7 @@ To change any of these, add a new version next to the old one.
 
 ## Credits and licence
 
+- Made by Haris ([@risjonn](https://github.com/risjonn)).
 - The idea came from [@meatballsammichh](https://www.tiktok.com/@meatballsammichh) on TikTok, and the spirit from [donut.c](https://www.a1k0n.net/2011/07/20/donut-math.html).
 - Video export uses [mp4-muxer](https://github.com/Vanilagy/mp4-muxer) by Vanilagy, under the [MIT licence](web/vendor/LICENSE-mp4-muxer.txt).
 - This project is under the [MIT licence](LICENSE) too.
