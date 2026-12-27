@@ -522,6 +522,7 @@ function drawDebug() {
     `grid ${grid.cols}×${grid.rows}   cell ${grid.cw}×${grid.ch}px = ${(grid.cw / grid.dpr).toFixed(1)} css px   dpr ${grid.dpr} (device ${grid.dprDevice})`,
     `font weight ${painter.weight}, ink ${painter.ink.toFixed(3)}   tilt ${tilt()}°   built ${current.ms} ms`,
     `stars ${state.stars ? painter.stars.length : 'off'}   reduced motion ${reduced ? 'on: slow start, no fling, short transitions' : 'off'}   speed ${speed().toFixed(2)}×${state.speedUser === null ? ' (default)' : ' (set)'}`,
+    ...(isOpen(makerEl) && window.visualViewport ? [`page ${Math.round(pageEnd.getBoundingClientRect().bottom)}, inner ${window.innerHeight}, visible ${Math.round(visualViewport.height)} from ${Math.round(visualViewport.offsetTop)}   keyboard ${keyboard ? keyboard.covered : 'closed'}`] : []),
     ...(gov.events.length ? gov.events : ['no downgrades']),
   ].join('\n');
 }
@@ -830,6 +831,7 @@ function randomRecipe(message = '') {
 }
 
 function surprise() {
+  messageBox.blur();
   state.recipe = draft = randomRecipe(draft?.message);
   maker.show(draft);
   requestBuild('new');
@@ -861,7 +863,6 @@ function openMaker() {
   if (gifted) leaveGift();
   makerEl.classList.add('open');
   makerEl.setAttribute('aria-hidden', 'false');
-  liftMaker();
   makerEl.focus({ preventScroll: true });
   maker.firstTab();
   gov.hold(GOV_HOLD.panel);
@@ -886,14 +887,63 @@ function closeMaker(returnFocus = false) {
   checkDensity();   // the bouquet has more room now
 }
 
-// keep the sheet above the on-screen keyboard, which covers the page without resizing it
-function liftMaker() {
-  if (!isOpen(makerEl) || !window.visualViewport) return;
-  const vv = window.visualViewport, covered = pageZoomed() ? 0 : window.innerHeight - vv.height - vv.offsetTop;
-  makerEl.style.setProperty('--kb', `${covered > 80 ? Math.round(covered) : 0}px`);
+// While the message is being typed, keep the sheet inside the part of the page that the on-screen
+// keyboard and its toolbar leave visible. Phones cover the page without resizing it, and iOS may
+// also scroll the visible part down (offsetTop). The page's own bottom edge is measured with a
+// fixed element, as iOS can shrink window.innerHeight along with the keyboard.
+const messageBox = $('mk-text'), pageEnd = $('page-end');
+let keyboard = null;              // what the sheet was last fitted to: { covered, top, height }
+let pressing = false;             // a press on the sheet: it stays put until that ends, or the tap would miss
+function fitKeyboard() {
+  const vv = window.visualViewport;
+  if (!vv || (pressing && keyboard)) return;
+  let next = null;
+  // only while typing: iOS can go on reporting the old size after the keyboard has closed
+  if (isOpen(makerEl) && document.activeElement === messageBox) {
+    const zoomed = pageZoomed(), top = zoomed ? 0 : Math.max(0, vv.offsetTop), height = vv.height * (zoomed ? vv.scale : 1);
+    const covered = Math.round(pageEnd.getBoundingClientRect().bottom - top - height);
+    if (covered > 4) next = { covered, top: Math.round(top), height: Math.round(height) };
+  }
+  if (JSON.stringify(next) === JSON.stringify(keyboard)) return;
+  const closed = keyboard && !next;
+  keyboard = next;
+  makerEl.classList.toggle('lifted', !!next);
+  makerEl.classList.toggle('tight', !!next && next.height < 280);
+  if (next) {
+    makerEl.style.setProperty('--kb', `${next.covered}px`);
+    makerEl.style.setProperty('--visible-top', `${next.top}px`);
+    makerEl.style.setProperty('--visible', `${next.height}px`);
+    // the message box in view within the sheet
+    const pages = makerEl.querySelector('.pages');
+    pages.scrollTop += Math.max(0, messageBox.getBoundingClientRect().bottom + 2 - pages.getBoundingClientRect().bottom);
+  }
+  if (closed) {
+    makerEl.querySelector('.pages').scrollTop = 0;
+    window.scrollTo(0, 0);        // iOS sometimes leaves the page scrolled
+    updateTarget();
+  }
 }
-window.visualViewport?.addEventListener('resize', liftMaker);
-window.visualViewport?.addEventListener('scroll', liftMaker);
+// the keyboard slides, and its events can come early or not at all: look every frame for a while
+let watchUntil = 0;
+function watchKeyboard() {
+  if (!isOpen(makerEl) && !keyboard) return;
+  const idle = performance.now() > watchUntil;
+  watchUntil = performance.now() + 1200;
+  if (!idle) return;
+  const look = () => { fitKeyboard(); if (performance.now() < watchUntil) requestAnimationFrame(look); };
+  requestAnimationFrame(look);
+}
+window.visualViewport?.addEventListener('resize', fitKeyboard);
+window.visualViewport?.addEventListener('scroll', fitKeyboard);
+messageBox.addEventListener('focus', watchKeyboard);
+// a moment later, as some browsers send a tap's click after its pointerup
+messageBox.addEventListener('blur', () => setTimeout(watchKeyboard, 150));
+// tapping anywhere else puts the keyboard away (iOS doesn't always do that itself)
+window.addEventListener('pointerdown', (e) => {
+  pressing = makerEl.contains(e.target);
+  if (document.activeElement === messageBox && !e.target.closest?.('textarea, button, label')) messageBox.blur();
+}, true);
+for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => { pressing = false; setTimeout(watchKeyboard, 150); }, true);
 
 function giftUrl(recipe) {
   const u = new URL(location.href);
@@ -904,6 +954,7 @@ function giftUrl(recipe) {
 
 let sentTimer = 0;
 async function sendGift() {
+  messageBox.blur();
   if (await shareLink(giftUrl(draft), 'a bouquet for you') !== 'copied') return;
   $('mk-send').textContent = 'link copied';
   clearTimeout(sentTimer);

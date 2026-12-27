@@ -97,6 +97,7 @@ export function setUpMaker(root, { onFlowers, onColours, onMessage }) {
   // --- tabs ----------------------------------------------------------------
   const tabs = [...root.querySelectorAll('[role="tab"]')];
   function showTab(tab) {
+    text.blur();   // puts the keyboard away
     for (const t of tabs) {
       const on = t === tab;
       t.setAttribute('aria-selected', String(on));

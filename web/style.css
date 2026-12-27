@@ -403,12 +403,11 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 5px 
 /* --- make a bouquet: a sheet that leaves the bouquet in view ------------ */
 
 .maker {
-  bottom: var(--kb, 0px);          /* above the on-screen keyboard (set from JS) */
   display: flex;
   flex-direction: column;
   overflow: hidden;
   max-height: 62vh;
-  max-height: min(62dvh, calc(100dvh - var(--kb, 0px)));
+  max-height: 62dvh;
 }
 .maker > * { flex: none; }
 .tabs { display: flex; gap: 4px; margin: 2px 0 10px; border-bottom: 1px solid var(--line); }
@@ -424,6 +423,8 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 5px 
   cursor: pointer;
 }
 .tabs [aria-selected="true"] { color: var(--ink); border-color: var(--accent); }
+
+.page-end { position: fixed; left: 0; bottom: 0; width: 0; height: 0; visibility: hidden; }
 
 /* the pages share one spot, so the sheet keeps its height from tab to tab */
 .maker .pages { flex: 0 1 auto; min-height: 0; display: grid; overflow-y: auto; overscroll-behavior: contain; margin: 0 -6px; padding: 0 6px; }
@@ -617,6 +618,19 @@ body.gifted :is(#btn-new, #btn-theme, .dedication) { display: none; }
     background: rgba(12, 13, 29, 0.72);
     border: 1px solid var(--line);
   }
+}
+
+/* typing a message: the sheet fits in what the keyboard and its toolbar leave (set from JS) */
+.maker.lifted { bottom: var(--kb); max-height: calc(var(--visible) - 6px); padding-bottom: 10px; }
+@media (max-width: 899px) {
+  .maker.lifted :is(.grab, .panel-head) { display: none; }
+  .maker.lifted { padding-top: 6px; }
+  .maker.tight :is(.tabs, .lab, .note) { display: none; }
+  .maker.tight textarea { height: clamp(38px, calc(var(--visible) - 74px), 58px); padding-block: 6px; }
+  .maker.tight .foot { margin-top: 6px; }
+}
+@media (min-width: 900px), (orientation: landscape) and (max-height: 500px) {
+  .maker.lifted { top: var(--visible-top); max-height: none; }
 }
 
 /* "Reduce motion": every transition (panel, sheet, backdrop, toasts, hint, switches) is
