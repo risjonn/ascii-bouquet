@@ -124,6 +124,7 @@
         <button type="button" id="act-make" class="act-make">make <small>a bouquet for someone</small></button>
         <button type="button" id="act-video">video <small id="act-video-sub">one turn, loops</small></button>
         <button type="button" id="act-shot">screenshot <small id="act-shot-sub">png</small></button>
+        <button type="button" id="act-wall">wallpaper <small>for your lock screen</small></button>
         <button type="button" id="act-link"><span id="act-link-label">copy link</span> <small>this bouquet</small></button>
         <button type="button" id="act-fs"><span id="act-fs-label">fullscreen</span> <small>f</small></button>
       </div>
@@ -171,8 +172,32 @@
 
     <div class="foot">
       <button type="button" id="mk-surprise">surprise me</button>
+      <button type="button" id="mk-wall" class="minor" aria-label="Save as wallpaper" title="Save as wallpaper">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="2.8" width="11" height="18.4" rx="2.6"/><path d="M12 8v6.4M9.4 12l2.6 2.6 2.6-2.6"/></svg>
+        <span>wallpaper</span>
+      </button>
       <button type="button" id="mk-send" class="go">send</button>
     </div>
   </aside>
+
+  <dialog id="wall" class="wall" tabindex="-1" aria-labelledby="wall-title">
+    <h2 id="wall-title">wallpaper</h2>
+    <div class="wall-stage" id="wall-stage">
+      <div class="wall-frame" id="wall-frame">
+        <img id="wall-img" alt="Preview of the wallpaper" hidden>
+        <div class="wall-clock" id="wall-clock"><span>clock</span></div>
+      </div>
+      <div class="wall-wait" id="wall-wait" role="status" hidden>
+        <span id="wall-text"></span>
+        <div class="job-bar" id="wall-bar"><span id="wall-fill"></span></div>
+      </div>
+    </div>
+    <div class="wall-sizes" id="wall-sizes" role="radiogroup" aria-label="Size" hidden></div>
+    <label class="toggle" id="wall-msg-row" hidden><span>include message on wallpaper</span><input type="checkbox" id="wall-msg"></label>
+    <div class="foot">
+      <button type="button" id="wall-cancel">cancel</button>
+      <button type="button" id="wall-save" class="go" disabled>save</button>
+    </div>
+  </dialog>
 </body>
 </html>

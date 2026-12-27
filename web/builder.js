@@ -1227,11 +1227,12 @@ export const DENSITY = { target: 80, max: 240000, min: 12000 };
 // Cells the bouquet covers on screen, averaged over a turn, splatting each probe point over
 // the footprint it stands for.
 function coverage(c, s, view, L) {
-  const { cols, rows, aspect } = view, grid = new Uint8Array(cols * rows), D = CAMERA_DIST, A = 6;
+  // a still picture has only one angle to cover
+  const { cols, rows, aspect } = view, grid = new Uint8Array(cols * rows), D = CAMERA_DIST, A = view.angle === undefined ? 6 : 1;
   let total = 0;
   for (let a = 0; a < A; a++) {
     grid.fill(0);
-    const R = viewMatrix((a * TAU) / A, view.tilt);
+    const R = viewMatrix(view.angle ?? (a * TAU) / A, view.tilt);
     let cnt = 0;
     for (let i = 0; i < c.n; i++) {
       const x = c.P[i * 3], y = c.P[i * 3 + 1], z = c.P[i * 3 + 2];
@@ -1250,6 +1251,7 @@ function coverage(c, s, view, L) {
 }
 
 // view: { cols, rows, aspect, region: {x0, y0, w, h, margin, trim} (cells), tilt (deg), zoom }
+// for a wallpaper (wallpaper.js) also: angle, maxPoints and fit(P, n), its own way to fit
 // recipe: a gift's (gift.js), in place of seed and mix
 export function buildForView({ seed, view, mix = MIX, recipe = null }) {
   const t0 = performance.now();
@@ -1257,12 +1259,12 @@ export function buildForView({ seed, view, mix = MIX, recipe = null }) {
   // a probe build at a fixed spacing: it fills the AO grid, finds the scale on screen, and
   // tells us how many points a spacing gives
   const probe = design.build(AO_PROBE_SPACING);
-  const geo = fitGeometry(probe.P, probe.n, view.tilt, view.aspect, 5);
-  const L = layoutFit(geo, view.region, view.zoom);
+  const geo = view.fit ? view.fit(probe.P, probe.n) : fitGeometry(probe.P, probe.n, view.tilt, view.aspect, 5);
+  const L = view.fit ? geo : layoutFit(geo, view.region, view.zoom);
   const covered = coverage(probe, AO_PROBE_SPACING, view, L);
-  const target = covered * DENSITY.target;
-  const reason = target > DENSITY.max ? 'max' : target < DENSITY.min ? 'min' : 'cells';
-  const budget = Math.round(Math.min(Math.max(target, DENSITY.min), DENSITY.max));
+  const target = covered * DENSITY.target, max = view.maxPoints ?? DENSITY.max;
+  const reason = target > max ? 'max' : target < DENSITY.min ? 'min' : 'cells';
+  const budget = Math.round(Math.min(Math.max(target, DENSITY.min), max));
   // there's no point going finer than half a cell at the nearest point
   const want = SAMPLE_CELLS / (L.K * geo.fmax);
   // measured: the count goes about as s^-1.9

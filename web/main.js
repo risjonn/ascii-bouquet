@@ -425,7 +425,7 @@ const gov = {
 let running = false, raf = 0, lastFrame = 0, nextDue = 0;
 
 function start() {
-  if (running) return;
+  if (running || wall.el.open) return;   // it stands still behind the wallpaper sheet, which needs the time
   running = true;
   lastFrame = nextDue = performance.now();
   raf = requestAnimationFrame(tick);
@@ -680,7 +680,7 @@ for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
 }
 
 window.addEventListener('keydown', (e) => {
-  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.metaKey || e.ctrlKey || e.altKey || wall.el.open) return;   // the wallpaper sheet has its own Escape
   if (e.key === 'Escape') {
     if (e.isComposing) return;
     if (isOpen(panel)) closePanel(true);
@@ -1243,6 +1243,190 @@ async function exportVideo() {
     exporting = null;
   }
 }
+
+// --- wallpaper -----------------------------------------------------------
+// A preview sheet: the picture is drawn when it opens and again when the size or the message
+// changes, so saving is one tap (phones only open the share sheet straight from a tap).
+
+const wall = {
+  el: $('wall'), frame: $('wall-frame'), img: $('wall-img'), wait: $('wall-wait'), text: $('wall-text'), bar: $('wall-bar'), fill: $('wall-fill'),
+  sizes: $('wall-sizes'), msgRow: $('wall-msg-row'), msg: $('wall-msg'), save: $('wall-save'),
+  lib: null, worker: null, subject: null, size: 'screen', built: null, file: null, url: '', run: 0, waitTimer: 0, savedTimer: 0,
+};
+const isPhone = () => coarse() && Math.min(screen.width, screen.height) < 600;
+
+// what to draw: the bouquet being made, else the one on screen, from the angle it has right now
+function wallSubject() {
+  const mine = state.recipe && { ...state.recipe, counts: { ...state.recipe.counts } };
+  return {
+    seed: mine ? mine.seed : current.seed, mix: current.mix, recipe: mine || current.recipe,
+    design: mine ? giftDesign(mine) : current.design,
+    angle, tilt: tilt() + tiltOff, message: mine ? cleanMessage(mine.message) : '',
+    look: { fog: state.fog, ao: state.shadows, spec: state.highlights }, stars: state.stars,
+  };
+}
+
+async function openWall() {
+  if (!current || wall.el.open) return;
+  messageBox.blur();
+  if (isOpen(panel)) closePanel();
+  wall.subject = wallSubject();
+  wall.msg.checked = false;
+  wall.msgRow.hidden = !wall.subject.message;
+  wall.img.hidden = true;
+  wall.sizes.hidden = isPhone();
+  if (isPhone()) wall.size = 'screen';
+  const cssW = Math.min(screen.width, screen.height), cssH = Math.max(screen.width, screen.height);
+  if (isPhone()) setWallShape(cssW, cssH); else setWallShape(screen.width, screen.height);   // until the real size is known
+  if (wall.el.showModal) wall.el.showModal(); else wall.el.setAttribute('open', '');
+  stop();
+  wall.el.focus({ preventScroll: true });   // rather than its first button
+  await drawWall(true);
+}
+
+function setWallShape(W, H) {
+  wall.frame.style.setProperty('--w', W);
+  wall.frame.style.setProperty('--h', H);
+  wall.frame.classList.toggle('wide', W > H * 0.85);
+}
+
+function closeWall() {
+  if (wall.el.close) wall.el.close(); else { wall.el.removeAttribute('open'); wallClosed(); }
+}
+function wallClosed() {
+  wall.run++;                      // whatever is still being drawn isn't wanted any more
+  stopWallWorker();
+  clearTimeout(wall.waitTimer);
+  wall.file = wall.subject = null;
+  wall.img.removeAttribute('src');
+  if (wall.url) URL.revokeObjectURL(wall.url);
+  wall.url = '';
+  gov.hold(GOV_HOLD.visible);
+  if (!document.hidden) start();
+}
+
+function stopWallWorker() {
+  wall.worker?.stop();
+  wall.worker = wall.built = null;
+}
+
+// Ask the worker for one step; without module workers the same code runs here instead.
+function wallWorker(Still) {
+  let w = null, local = null, next = 0;
+  const waiting = new Map();
+  const here = (m) => new Promise((r) => setTimeout(r, 30)).then(() => { local ||= new Still(); return m.build ? local.build(m.build) : local.draw(m.draw.look, m.draw.reserve); });
+  if (!noWorker) {
+    try {
+      w = new Worker(new URL('./wall-worker.js', import.meta.url), { type: 'module' });
+      w.onmessage = ({ data }) => { const p = waiting.get(data.id); waiting.delete(data.id); if (data.error) p.reject(new Error(data.error)); else p.resolve(data.result); };
+      w.onerror = (e) => { e.preventDefault?.(); w = null; for (const p of waiting.values()) here(p.m).then(p.resolve, p.reject); waiting.clear(); };
+    } catch { w = null; }
+  }
+  return {
+    ask: (m) => (w ? new Promise((resolve, reject) => { waiting.set(++next, { resolve, reject, m }); w.postMessage({ id: next, ...m }); }) : here(m)),
+    stop: () => w?.terminate(),
+  };
+}
+
+function wallProgress(share) { wall.fill.style.width = `${share * 100}%`; }
+
+async function drawWall(rebuild) {
+  const run = ++wall.run, s = wall.subject, stale = () => run !== wall.run;
+  wall.file = null;
+  wall.save.disabled = true;
+  wall.save.textContent = 'save';
+  wall.frame.classList.add('stale');
+  wallProgress(0.05);
+  wall.bar.hidden = false;
+  wall.text.textContent = 'drawing your wallpaper…';
+  clearTimeout(wall.waitTimer);
+  wall.waitTimer = setTimeout(() => { wall.wait.hidden = false; }, 300);   // only if it takes more than a moment
+  const t0 = performance.now(), times = {};
+  try {
+    const lib = wall.lib ||= await import('./wallpaper.js');
+    if (stale()) return;
+    if (!wall.sizes.childElementCount) addWallSizes(lib);
+    const { W, H } = wall.size === 'screen' ? lib.screenSize(isPhone()) : lib.SIZES[wall.size];
+    setWallShape(W, H);
+    const layout = lib.wallLayout(W, H), text = wall.msg.checked ? lib.layoutMessage(s.message, layout) : null;
+    if (rebuild || !wall.built) {
+      stopWallWorker();
+      wall.worker = wallWorker(lib.Still);
+      const { seed, mix, recipe, angle: a, tilt: t } = s;
+      const keys = await wall.worker.ask({ build: { seed, mix, recipe, angle: a, tilt: t, layout } });
+      if (stale()) return;
+      wall.built = s.design.palette(keys);
+    }
+    times.build = performance.now() - t0;
+    wallProgress(0.6);
+    const still = await wall.worker.ask({ draw: { look: { ...s.look, palette: wall.built }, reserve: text ? text.gap + text.height : 0 } });
+    if (stale()) return;
+    times.draw = performance.now() - t0;
+    wallProgress(0.75);
+    await new Promise((r) => setTimeout(r, 20));   // let the page breathe before the pixels
+    if (stale()) return;
+    const picture = lib.paintWallpaper({ layout, still, text, starSeed: s.stars ? s.seed : null });
+    times.paint = performance.now() - t0;
+    wallProgress(0.9);
+    const blob = await new Promise((r) => picture.toBlob(r, 'image/png'));
+    picture.width = picture.height = 0;            // iOS is slow to give canvas memory back
+    if (stale()) return;
+    if (!blob) throw new Error('the picture is too large for this browser');
+    times.total = performance.now() - t0;
+    wall.file = new File([blob], lib.FILE_NAME, { type: 'image/png' });
+    const old = wall.url;
+    wall.img.src = wall.url = URL.createObjectURL(wall.file);
+    wall.img.hidden = false;
+    if (old) URL.revokeObjectURL(old);
+    clearTimeout(wall.waitTimer);
+    wall.wait.hidden = true;
+    wall.frame.classList.remove('stale');
+    wall.save.disabled = false;
+    window.bouquetLastWallpaper = { W, H, cols: layout.cols, points: still.points, covered: still.covered, box: still.box, size: blob.size, layout, text, times };
+    if (debug) console.log(`wallpaper: ${W}×${H}, ${still.points} points, ${Math.round(times.total)} ms`, times);
+  } catch (e) {
+    if (stale()) return;
+    console.error(e);
+    clearTimeout(wall.waitTimer);
+    wall.wait.hidden = false;
+    wall.bar.hidden = true;
+    wall.text.textContent = 'couldn’t make the wallpaper';
+    stopWallWorker();
+  }
+}
+
+function addWallSizes(lib) {
+  const here = lib.screenSize(false);
+  for (const [key, { label, W, H }] of [['screen', here], ...Object.entries(lib.SIZES)]) {
+    const input = Object.assign(document.createElement('input'), { type: 'radio', name: 'wall-size', value: key, checked: key === wall.size });
+    const look = Object.assign(document.createElement('span'), { textContent: label });
+    look.append(Object.assign(document.createElement('small'), { textContent: `${W} × ${H}` }));
+    const row = document.createElement('label');
+    row.append(input, look);
+    input.addEventListener('change', () => { wall.size = key; drawWall(true); });
+    wall.sizes.append(row);
+  }
+}
+
+async function saveWall() {
+  const file = wall.file;
+  if (!file) return;
+  if (canShareFile(file)) {
+    try { await navigator.share({ files: [file] }); closeWall(); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  download(file, file.name);
+  wall.save.textContent = 'saved';
+  clearTimeout(wall.savedTimer);
+  wall.savedTimer = setTimeout(() => { if (wall.file) wall.save.textContent = 'save'; }, 2000);
+}
+
+wall.el.addEventListener('close', wallClosed);
+wall.el.addEventListener('click', (e) => { if (e.target === wall.el && (e.clientX < wall.el.offsetLeft || e.clientX > wall.el.offsetLeft + wall.el.offsetWidth)) closeWall(); });
+wall.msg.addEventListener('change', () => drawWall(false));
+onTap($('wall-cancel'), closeWall);
+onTap(wall.save, saveWall);
+onTap($('act-wall'), openWall);
+onTap($('mk-wall'), openWall);
 
 job.cancel.addEventListener('click', () => exporting && exporting.abort());
 job.close.addEventListener('click', () => { job.save.hidden = false; hideJob(); });

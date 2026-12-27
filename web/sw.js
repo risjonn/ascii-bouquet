@@ -25,6 +25,8 @@ const FILES = [
   'stars.js',
   'gift.js',
   'maker.js',
+  'wallpaper.js',
+  'wall-worker.js',
   'vendor/mp4-muxer.js',
   'manifest.json',
   'icons/icon-192.png',

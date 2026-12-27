@@ -355,6 +355,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 5px 
 @media (hover: hover) { .actions button:hover { background: rgba(255, 255, 255, 0.06); } }
 .actions button:disabled { color: var(--ink-faint); cursor: not-allowed; background: transparent; }
 .actions button:focus-visible { outline: 1px solid var(--ink-faint); outline-offset: 1px; }
+#act-fs { grid-column: 1 / -1; }
 .actions small { display: block; font-size: 9.5px; letter-spacing: 0.06em; color: var(--ink-faint); }
 .actions [hidden] { display: none; }
 
@@ -506,12 +507,94 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 5px 
   cursor: pointer;
   touch-action: manipulation;
 }
+#mk-send { flex-grow: 1.25; }
+.foot .minor {
+  flex: none;
+  width: 66px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  color: var(--ink-dim);
+}
+.foot .minor svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.foot .minor span { font-size: 9.5px; }
+.foot button:disabled { opacity: 0.4; cursor: default; }
 .foot .go { border-color: transparent; background: var(--accent); color: #1b1020; }
 .tabs button:focus-visible, .chip button:focus-visible, .themes :focus-visible + span { outline: 1px solid var(--ink-dim); outline-offset: -2px; }
 .foot button:focus-visible { outline: 1px solid var(--ink); outline-offset: 2px; }
 .swatches :focus-visible + i { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 .actions .act-make { grid-column: 1 / -1; border-color: rgba(234, 166, 194, 0.4); background: rgba(234, 166, 194, 0.07); }
+
+/* --- wallpaper preview -------------------------------------------------- */
+
+.wall {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  width: min(560px, 100vw);
+  max-width: none;
+  height: 100vh;
+  height: 100dvh;
+  max-height: none;
+  margin: 0 auto;
+  padding: calc(12px + var(--safe-t)) calc(22px + var(--safe-r)) calc(14px + var(--safe-b)) calc(22px + var(--safe-l));
+  border: 0;
+  background: var(--panel);
+  color: var(--ink);
+  overflow: hidden auto;
+}
+@media (min-width: 900px) { .wall { width: 820px; } }
+.wall:not([open]) { display: none; }
+.wall:focus { outline: none; }
+.wall .foot { width: 100%; max-width: 516px; margin-left: auto; margin-right: auto; }
+.wall[open] { display: flex; flex-direction: column; }
+.wall::backdrop { background: rgba(3, 3, 10, 0.7); }
+.wall h2 { margin: 0 0 10px; font-size: 11px; font-weight: 400; letter-spacing: 0.14em; color: var(--ink-faint); }
+.wall-stage { position: relative; flex: 1 1 0; min-height: 120px; container-type: size; display: grid; place-items: center; }
+/* the picture's shape (--w x --h, set from JS), as large as fits */
+.wall-frame {
+  position: relative;
+  width: min(100cqw, 100cqh * var(--w) / var(--h));
+  aspect-ratio: var(--w) / var(--h);
+  border-radius: min(26px, 7cqw);
+  overflow: hidden;
+  background: linear-gradient(var(--bg-top), var(--bg-bottom));
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+.wall-frame.wide { border-radius: 8px; }
+.wall-frame img { display: block; width: 100%; height: 100%; transition: opacity 0.2s; }
+.wall-frame.stale img { opacity: 0.35; }
+.wall-clock {
+  position: absolute;
+  inset: 8% 12% 72%;
+  display: grid;
+  place-items: center;
+  border: 1px dashed rgba(222, 220, 240, 0.3);
+  border-radius: 12px;
+  font-size: 10.5px;
+  letter-spacing: 0.1em;
+  color: rgba(222, 220, 240, 0.4);
+  pointer-events: none;
+}
+.wall-frame.wide .wall-clock { display: none; }
+.wall-wait { position: absolute; left: 50%; top: 58%; transform: translate(-50%, -50%); width: 180px; text-align: center; font-size: 12px; color: var(--ink); }
+.wall-wait .job-bar { margin-top: 10px; }
+.wall-sizes { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 12px; }
+.wall-sizes label { position: relative; cursor: pointer; }
+.wall-sizes input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.wall-sizes span { display: block; padding: 6px 12px; border: 1px solid var(--line); border-radius: 12px; font-size: 11.5px; text-align: center; color: var(--ink-dim); }
+.wall-sizes small { display: block; font-size: 9.5px; color: var(--ink-dim); }
+.wall-sizes :checked + span { border-color: rgba(234, 166, 194, 0.55); background: rgba(234, 166, 194, 0.07); color: var(--ink); }
+.wall-sizes :focus-visible + span { outline: 1px solid var(--ink-dim); outline-offset: 1px; }
+.wall .toggle { margin-top: 6px; }
+.wall [hidden] { display: none; }
+@media (orientation: landscape) and (max-height: 500px) {
+  .wall h2 { display: none; }
+}
 
 /* --- a gift someone opened --------------------------------------------- */
 

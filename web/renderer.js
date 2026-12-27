@@ -328,7 +328,7 @@ export class Renderer {
 // share of the cell that '#', '%' and '@' light up in the desktop reference (Cascadia Mono in Chrome on Windows)
 const INK_TARGET = 0.33;
 export const STAR_CHARS = ['.', '·', '+', '*'];   // the starfield's characters (see stars.js)
-const FONT_STACK = 'ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "Roboto Mono", "DejaVu Sans Mono", monospace';
+export const FONT_STACK = 'ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "Roboto Mono", "DejaVu Sans Mono", monospace';
 
 export class Painter {
   constructor(canvas) {
